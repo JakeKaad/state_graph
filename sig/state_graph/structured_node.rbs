@@ -1,0 +1,68 @@
+module StateGraph
+  class StructuredNode
+    MAX_CORRECTION_CONTENT_CHARS: Integer
+    TRUNCATED_FINISH_REASONS: Array[Symbol]
+
+    def initialize: (
+      adapter: untyped,
+      model: untyped,
+      schema: untyped,
+      prompt_builder: untyped,
+      state_updater: untyped,
+      ?max_retries: Integer,
+      ?cache: bool,
+      ?temperature: Float?,
+      ?max_output_tokens: Integer?,
+      ?capture_raw: bool
+    ) -> void
+
+    def call: (untyped state, ?context: Context?) -> StepOutput
+
+    private
+
+    attr_reader adapter: untyped
+    attr_reader model: untyped
+    attr_reader schema: untyped
+    attr_reader prompt_builder: untyped
+    attr_reader state_updater: untyped
+    attr_reader max_retries: Integer
+    attr_reader cache: bool
+    attr_reader temperature: Float?
+    attr_reader max_output_tokens: Integer?
+    attr_reader capture_raw: bool
+
+    def complete_request: (Request request, Usage usage_so_far, Integer attempt_number) -> Response
+    def try_parse: (untyped resolved_schema, Response response) -> [ untyped, SchemaValidationError? ]
+
+    def validate_dependencies!: (
+      adapter: untyped,
+      model: untyped,
+      schema: untyped,
+      prompt_builder: untyped,
+      state_updater: untyped,
+      max_retries: untyped,
+      max_output_tokens: untyped
+    ) -> void
+    def resolve_model: (untyped state, Context? context) -> String
+    def resolve_schema: (untyped state, Context? context) -> untyped
+    def build_prompt: (untyped state, Context? context) -> Prompt
+    def build_request: (
+      model: String,
+      schema: untyped,
+      system_instructions: Array[String],
+      messages: Array[Message],
+      context: Context?
+    ) -> Request
+    def parse_response: (untyped resolved_schema, Response response) -> untyped
+    def correction_messages: (Response response, SchemaValidationError error) -> Array[Message]
+    def truncate_correction_content: (String text) -> String
+    def build_correction_prompt: (Response response, SchemaValidationError error) -> String
+    def success_metadata: (
+      response: Response,
+      resolved_model: String,
+      attempt: Integer,
+      usage: Usage,
+      duration_ms: Integer
+    ) -> Hash[Symbol, untyped]
+  end
+end

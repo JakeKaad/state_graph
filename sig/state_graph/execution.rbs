@@ -1,0 +1,264 @@
+module StateGraph
+  class Context < Data
+    attr_reader step_number: Integer
+    attr_reader node_name: Symbol | String
+    attr_reader metadata: Hash[Symbol | String, untyped]
+    attr_reader trace: Array[TraceStep]
+
+    def self.new: (
+      step_number: Integer,
+      node_name: Symbol | String,
+      ?metadata: Hash[Symbol | String, untyped],
+      ?trace: Array[TraceStep]
+    ) -> instance
+
+    def initialize: (
+      step_number: Integer,
+      node_name: Symbol | String,
+      ?metadata: Hash[Symbol | String, untyped],
+      ?trace: Array[TraceStep]
+    ) -> void
+  end
+
+  class StepOutput < Data
+    attr_reader state: untyped
+    attr_reader metadata: Hash[Symbol | String, untyped]
+
+    def self.new: (state: untyped, ?metadata: Hash[Symbol | String, untyped]) -> instance
+    def initialize: (state: untyped, ?metadata: Hash[Symbol | String, untyped]) -> void
+  end
+
+  class TraceStep < Data
+    attr_reader step_number: Integer
+    attr_reader node_name: Symbol | String
+    attr_reader status: Symbol
+    attr_reader next_node: (Symbol | String)?
+    attr_reader duration_ms: Integer
+    attr_reader metadata: Hash[Symbol | String, untyped]
+    attr_reader error_class: String?
+    attr_reader error_message: String?
+    attr_reader started_at: Time?
+    attr_reader finished_at: Time?
+
+    def self.new: (
+      step_number: Integer,
+      node_name: Symbol | String,
+      status: Symbol,
+      ?next_node: (Symbol | String)?,
+      ?duration_ms: Integer,
+      ?metadata: Hash[Symbol | String, untyped],
+      ?error_class: String?,
+      ?error_message: String?,
+      ?started_at: Time?,
+      ?finished_at: Time?
+    ) -> instance
+
+    def initialize: (
+      step_number: Integer,
+      node_name: Symbol | String,
+      status: Symbol,
+      ?next_node: (Symbol | String)?,
+      ?duration_ms: Integer,
+      ?metadata: Hash[Symbol | String, untyped],
+      ?error_class: String?,
+      ?error_message: String?,
+      ?started_at: Time?,
+      ?finished_at: Time?
+    ) -> void
+
+    private
+
+    def normalize_timestamp!: (untyped value, Symbol field) -> Time?
+  end
+
+  class RunResult < Data
+    include TraceTelemetry
+
+    attr_reader status: Symbol
+    attr_reader state: untyped
+    attr_reader trace: Array[TraceStep]
+    attr_reader error: Exception?
+
+    def self.new: (
+      status: Symbol,
+      state: untyped,
+      trace: Array[TraceStep],
+      ?error: Exception?
+    ) -> instance
+
+    def initialize: (
+      status: Symbol,
+      state: untyped,
+      trace: Array[TraceStep],
+      ?error: Exception?
+    ) -> void
+
+    def completed?: () -> bool
+    def failed?: () -> bool
+  end
+
+  class Node
+    attr_reader name: Symbol | String
+    attr_reader handler: untyped
+
+    def self.coerce: (Symbol | String name, untyped value) -> Node
+
+    def initialize: (name: Symbol | String, handler: untyped) -> void
+    def call: (untyped state, ?context: Context?) -> untyped
+    def accepts_context?: () -> bool
+    def ==: (untyped other) -> bool
+    alias eql? ==
+    def hash: () -> Integer
+
+    private
+
+    attr_reader accepts_context: bool
+
+    def validate_name!: (untyped name) -> (Symbol | String)
+    def validate_handler!: (untyped handler, Symbol | String node_name) -> untyped
+  end
+
+  class Entry
+    attr_reader node_name: Symbol | String
+
+    def self.coerce: (Entry | Symbol | String value) -> Entry
+
+    def initialize: (node_name: Symbol | String) -> void
+    def validate_against!: (Hash[Symbol | String, Node] nodes) -> void
+    def ==: (untyped other) -> bool
+    alias eql? ==
+    def hash: () -> Integer
+
+    private
+
+    def validate_node_name!: (untyped node_name) -> (Symbol | String)
+  end
+
+  class Edge
+    type target_key = Symbol | String
+    type target_declarations = Array[target_key] | Hash[target_key, target_key]
+
+    ALLOWED_OPTION_KEYS: Array[Symbol]
+
+    attr_reader source: Symbol | String
+    attr_reader target: untyped
+    attr_reader targets: target_declarations?
+
+    def self.coerce: (Symbol | String source, untyped value) -> Edge
+
+    def initialize: (source: Symbol | String, target: untyped, ?targets: untyped) -> void
+    def conditional?: () -> bool
+    def validate_against!: (Hash[Symbol | String, Node] nodes) -> void
+    def resolve: (untyped state, nodes: Hash[Symbol | String, Node], ?context: Context?) -> (Symbol | String)
+    def ==: (untyped other) -> bool
+    alias eql? ==
+    def hash: () -> Integer
+
+    private
+
+    attr_reader allowed_targets: Hash[target_key, bool]
+
+    def validate_source!: (untyped source) -> (Symbol | String)
+    def validate_target!: (untyped target, Symbol | String edge_source) -> untyped
+    def validate_targets!: (untyped targets, Symbol | String edge_source) -> target_declarations?
+    def validate_static_target!: (untyped value, Symbol | String edge_source) -> target_key
+    def validate_label!: (untyped label, Symbol | String edge_source) -> target_key
+    def build_allowed_targets: (target_declarations? validated_targets) -> Hash[target_key, bool]
+    def resolve_declared_target: (untyped raw) -> untyped
+  end
+
+  class MermaidExporter
+    VALID_DIRECTIONS: Array[String]
+    START_ID: String
+    FINISH_ID: String
+    RESERVED_IDS: Hash[String, bool]
+
+    def self.call: (Graph graph, ?direction: String | Symbol) -> String
+
+    def initialize: (Graph graph, ?direction: String | Symbol) -> void
+    def call: () -> String
+
+    private
+
+    attr_reader graph: Graph
+    attr_reader direction: String
+
+    def validate_direction!: (String | Symbol direction) -> String
+    def build_node_ids: (Hash[String, bool] used_ids) -> Hash[Symbol | String, String]
+    def allocate_id: (Symbol | String raw_name, Hash[String, bool] used_ids) -> String
+    def target_id_for: (Symbol | String target, Hash[Symbol | String, String] node_ids) -> String
+    def append_edges_for: (Array[String] lines, Symbol | String name, Hash[Symbol | String, String] node_ids, Hash[String, bool] used_ids) -> void
+    def append_conditional_edges: (Array[String] lines, String source_id, Edge::target_declarations? targets, Hash[Symbol | String, String] node_ids, Hash[String, bool] used_ids) -> void
+    def escape_label: (Symbol | String value) -> String
+  end
+
+  class Graph
+    FINISH: Symbol
+
+    attr_reader entry: Entry
+    attr_reader nodes: Hash[Symbol | String, Node]
+    attr_reader edges: Hash[Symbol | String, Edge]
+    attr_reader max_steps: Integer
+
+    def initialize: (
+      entry: Entry | Symbol | String,
+      nodes: Hash[Symbol | String, untyped] | Array[Node],
+      ?edges: Hash[Symbol | String, untyped] | Array[Edge],
+      ?max_steps: Integer
+    ) -> void
+
+    def node_for: (Symbol | String name) -> Node
+    def next_node_for: (Symbol | String name, untyped state, ?context: Context?) -> (Symbol | String)
+    def to_mermaid: (?direction: String | Symbol) -> String
+
+    private
+
+    def build_nodes: (untyped nodes) -> Hash[Symbol | String, Node]
+    def build_entry: (untyped entry, Hash[Symbol | String, Node] built_nodes) -> Entry
+    def build_edges: (untyped edges, Hash[Symbol | String, Node] built_nodes) -> Hash[Symbol | String, Edge]
+    def validate_max_steps!: (untyped max_steps) -> Integer
+  end
+
+  class Runner
+    DEFAULT_OBSERVER_ERROR_HANDLER: ^(Exception, TraceStep) -> void
+
+    def initialize: (
+      graph: Graph,
+      ?observers: untyped,
+      ?on_observer_error: untyped,
+      ?around_step: untyped
+    ) -> void
+    def call: (untyped initial_state, ?metadata: Hash[Symbol | String, untyped], ?raise_on_error: bool) -> RunResult
+
+    private
+
+    attr_reader graph: Graph
+    attr_reader observers: Array[untyped]
+    attr_reader on_observer_error: untyped
+    attr_reader around_steps: Array[untyped]
+
+    def ensure_within_step_budget!: (Integer step_number, Array[TraceStep] trace) -> void
+    def execute_step: (
+      node_name: Symbol | String,
+      state: untyped,
+      step_number: Integer,
+      metadata: Hash[Symbol | String, untyped],
+      trace: Array[TraceStep]
+    ) -> [ untyped, (Symbol | String), TraceStep ]
+    def resolve_next_node: (
+      node_name: Symbol | String,
+      next_state: untyped,
+      context: Context,
+      step_number: Integer,
+      duration_ms: Integer,
+      step_metadata: Hash[Symbol | String, untyped],
+      trace: Array[TraceStep],
+      started_at: Time,
+      finished_at: Time
+    ) -> (Symbol | String)
+    def extract_failure_metadata: (StandardError error, ?untyped completed_output) -> Hash[Symbol, untyped]
+    def invoke_node: (Node node, untyped state, Context context) ?{ (untyped) -> void } -> untyped
+    def unwrap_output: (untyped raw_output) -> [ untyped, Hash[Symbol | String, untyped] ]
+    def notify_observers: (TraceStep trace_step) -> void
+  end
+end

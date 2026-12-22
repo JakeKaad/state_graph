@@ -1,0 +1,14 @@
+inherit_gem: { rubocop-rails-omakase: rubocop.yml }
+
+AllCops:
+  NewCops: enable
+  TargetRubyVersion: 3.3
+
+plugins:
+  - rubocop-rspec
+
+RSpec/MultipleExpectations:
+  Max: 4
+
+RSpec/ExampleLength:
+  Max: 15

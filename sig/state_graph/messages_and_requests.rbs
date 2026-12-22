@@ -1,0 +1,107 @@
+module StateGraph
+  class Message < Data
+    VALID_ROLES: Array[Symbol]
+
+    attr_reader role: Symbol
+    attr_reader content: String
+    attr_reader tool_calls: Array[ToolCall]
+    attr_reader tool_call_id: String?
+    attr_reader thinking: Thinking?
+
+    def self.user: (String | Symbol content) -> Message
+    def self.assistant: (
+      ?(String | Symbol)? content,
+      ?tool_calls: Array[ToolCall | Hash[Symbol | String, untyped]],
+      ?thinking: (Thinking | Hash[Symbol | String, untyped])?
+    ) -> Message
+    def self.system: (String | Symbol content) -> Message
+    def self.tool: (untyped content, tool_call_id: String | Symbol) -> Message
+
+    def self.new: (
+      role: Symbol | String,
+      ?content: untyped,
+      ?tool_calls: Array[ToolCall | Hash[Symbol | String, untyped]],
+      ?tool_call_id: (String | Symbol)?,
+      ?thinking: (Thinking | Hash[Symbol | String, untyped])?
+    ) -> instance
+
+    def initialize: (
+      role: Symbol | String,
+      ?content: untyped,
+      ?tool_calls: Array[ToolCall | Hash[Symbol | String, untyped]],
+      ?tool_call_id: (String | Symbol)?,
+      ?thinking: (Thinking | Hash[Symbol | String, untyped])?
+    ) -> void
+
+    def tool_calls?: () -> bool
+
+    private
+
+    def validate_role_fields!: (
+      role: Symbol,
+      tool_calls: Array[ToolCall],
+      tool_call_id: String?,
+      thinking: Thinking?
+    ) -> void
+  end
+
+  class Prompt < Data
+    attr_reader system_instructions: Array[String]
+    attr_reader messages: Array[Message]
+
+    def self.new: (?system_instructions: Array[String], ?messages: Array[Message]) -> instance
+    def initialize: (?system_instructions: Array[String], ?messages: Array[Message]) -> void
+  end
+
+  class Request < Data
+    VALID_TOOL_CHOICE_MODES: Array[Symbol]
+
+    attr_reader model: String
+    attr_reader system_instructions: Array[String]
+    attr_reader messages: Array[Message]
+    attr_reader json_schema: Hash[Symbol | String, untyped]?
+    attr_reader cache: bool
+    attr_reader temperature: Float?
+    attr_reader metadata: Hash[Symbol | String, untyped]
+    attr_reader max_output_tokens: Integer?
+    attr_reader schema_name: String?
+    attr_reader tools: Array[Tool]
+    attr_reader tool_choice: (Symbol | String)?
+
+    def self.new: (
+      model: String | Symbol,
+      messages: Array[Message],
+      ?system_instructions: Array[String],
+      ?json_schema: Hash[Symbol | String, untyped]?,
+      ?cache: bool,
+      ?temperature: Float?,
+      ?metadata: Hash[Symbol | String, untyped],
+      ?max_output_tokens: Integer?,
+      ?schema_name: (String | Symbol)?,
+      ?tools: Array[Tool | Hash[Symbol | String, untyped]],
+      ?tool_choice: (Symbol | String | Tool)?
+    ) -> instance
+
+    def initialize: (
+      model: String | Symbol,
+      messages: Array[Message],
+      ?system_instructions: Array[String],
+      ?json_schema: Hash[Symbol | String, untyped]?,
+      ?cache: bool,
+      ?temperature: Float?,
+      ?metadata: Hash[Symbol | String, untyped],
+      ?max_output_tokens: Integer?,
+      ?schema_name: (String | Symbol)?,
+      ?tools: Array[Tool | Hash[Symbol | String, untyped]],
+      ?tool_choice: (Symbol | String | Tool)?
+    ) -> void
+
+    def self.normalize_tools!: (untyped raw_tools) -> Array[Tool]
+    def self.normalize_tool_choice!: (untyped choice, Array[Tool] normalized_tools) -> (Symbol | String)?
+
+    private
+
+    def self.normalize_string_tool_choice!: (String text, Array[Tool] normalized_tools) -> (Symbol | String)
+    def self.ensure_tool_declared!: (String name, Array[Tool] normalized_tools) -> void
+  end
+end

@@ -1,0 +1,18 @@
+module StateGraph
+  module Clock
+    def self.monotonic_ms: () -> Integer
+    def self.elapsed_ms_since: (Integer started_at) -> Integer
+    def self.utc_now: () -> Time
+  end
+
+  module Collection
+    def self.wrap: (untyped value) -> Array[untyped]
+    def self.symbolize_keys: (Hash[untyped, untyped] hash) -> Hash[untyped, untyped]
+    def self.deep_freeze: (untyped value) -> untyped
+  end
+
+  module Callable
+    def self.call_with_optional_context: (untyped callable, untyped state, Context? context) -> untyped
+    def self.accepts_context_keyword?: (untyped callable) -> bool
+  end
+end

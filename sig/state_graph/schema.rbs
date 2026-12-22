@@ -1,0 +1,56 @@
+module StateGraph
+  class SchemaValidator
+    TYPE_CHECKS: Hash[String, ^(untyped) -> bool]
+
+    def initialize: (Hash[untyped, untyped] json_schema) -> void
+    def errors_for: (untyped data) -> Array[String]
+
+    private
+
+    attr_reader schema: untyped
+
+    def validate: (untyped value, untyped schema, String path, Array[String] errors) -> void
+    def validate_type: (untyped value, untyped type, String path, Array[String] errors) -> bool
+    def validate_enum: (untyped value, Hash[String, untyped] schema, String path, Array[String] errors) -> bool
+    def validate_object: (Hash[String, untyped] value, Hash[String, untyped] schema, String path, Array[String] errors) -> void
+    def validate_items: (Array[untyped] value, Hash[String, untyped] schema, String path, Array[String] errors) -> void
+    def validate_numeric_bounds: (Numeric value, Hash[String, untyped] schema, String path, Array[String] errors) -> void
+    def validate_string_bounds: (String value, Hash[String, untyped] schema, String path, Array[String] errors) -> void
+    def validate_array_bounds: (Array[untyped] value, Hash[String, untyped] schema, String path, Array[String] errors) -> void
+    def stringify: (untyped value) -> untyped
+  end
+
+  class Schema
+    DEFAULT_PARSER_ERRORS: Array[singleton(Exception)]
+    FENCED_JSON_PATTERN: Regexp
+
+    attr_reader validator: untyped
+    attr_reader parser_errors: Array[singleton(Exception)]
+    attr_reader name: String
+    attr_reader json_schema: Hash[untyped, untyped]
+    attr_reader parser: untyped
+    attr_reader symbolize_keys: bool
+
+    def initialize: (
+      name: String | Symbol,
+      json_schema: Hash[untyped, untyped],
+      parser: untyped,
+      ?symbolize_keys: bool,
+      ?validator: untyped,
+      ?parser_errors: Array[singleton(Exception)] | singleton(Exception)
+    ) -> void
+
+    def to_json_schema: () -> Hash[untyped, untyped]
+    def parse: (String | Hash[untyped, untyped] raw_or_hash) -> untyped
+
+    private
+
+    def ensure_conforms!: (Hash[untyped, untyped] data, untyped raw_or_hash) -> void
+
+    def extract_hash: (untyped raw_or_hash) -> Hash[untyped, untyped]
+    def parse_json_string: (String text) -> untyped
+    def fenced_json_candidates: (String text) -> Array[String]
+    def deep_symbolize_keys: (untyped value) -> untyped
+    def deep_freeze: (untyped value) -> untyped
+  end
+end

@@ -1,0 +1,229 @@
+module StateGraph
+  class Thinking < Data
+    attr_reader text: String?
+    attr_reader signature: String?
+    attr_reader provider: String?
+    attr_reader model: String?
+    attr_reader raw_blocks: (Hash[untyped, untyped] | Array[untyped])?
+
+    def self.build: (
+      ?text: untyped,
+      ?signature: untyped,
+      ?provider: (String | Symbol)?,
+      ?model: (String | Symbol)?,
+      ?raw_blocks: (Hash[untyped, untyped] | Array[untyped])?
+    ) -> Thinking?
+
+    def self.coerce: (untyped value) -> Thinking?
+
+    def self.new: (
+      ?text: untyped,
+      ?signature: untyped,
+      ?provider: (String | Symbol)?,
+      ?model: (String | Symbol)?,
+      ?raw_blocks: (Hash[untyped, untyped] | Array[untyped])?
+    ) -> instance
+
+    def initialize: (
+      ?text: untyped,
+      ?signature: untyped,
+      ?provider: (String | Symbol)?,
+      ?model: (String | Symbol)?,
+      ?raw_blocks: (Hash[untyped, untyped] | Array[untyped])?
+    ) -> void
+
+    def to_h: () -> Hash[Symbol, untyped]
+    def inspect: () -> String
+
+    private
+
+    def normalize_signature: (untyped value) -> String?
+    def normalize_text: (untyped value, String? signature, (Hash[untyped, untyped] | Array[untyped])? raw_blocks) -> String?
+    def normalize_raw_blocks: (untyped value) -> (Hash[untyped, untyped] | Array[untyped])?
+    def normalize_label: (untyped value) -> String?
+  end
+
+  class ToolCall < Data
+    attr_reader id: String
+    attr_reader name: String
+    attr_reader arguments: Hash[untyped, untyped]
+    attr_reader metadata: Hash[Symbol, untyped]
+
+    def self.coerce: (untyped value) -> ToolCall
+    def self.normalize_list!: (untyped raw_calls) -> Array[ToolCall]
+
+    def self.new: (
+      id: String | Symbol,
+      name: String | Symbol,
+      ?arguments: Hash[untyped, untyped],
+      ?metadata: Hash[Symbol | String, untyped]
+    ) -> instance
+
+    def initialize: (
+      id: String | Symbol,
+      name: String | Symbol,
+      ?arguments: Hash[untyped, untyped],
+      ?metadata: Hash[Symbol | String, untyped]
+    ) -> void
+  end
+
+  class Tool < Data
+    attr_reader name: String
+    attr_reader description: String?
+    attr_reader parameters: Hash[Symbol | String, untyped]?
+    attr_reader handler: untyped
+
+    def self.coerce: (untyped value) -> Tool
+
+    def self.new: (
+      name: String | Symbol,
+      ?description: (String | Symbol)?,
+      ?parameters: untyped,
+      ?handler: untyped
+    ) ?{ (*untyped) -> untyped } -> instance
+
+    def initialize: (
+      name: String | Symbol,
+      ?description: (String | Symbol)?,
+      ?parameters: untyped,
+      ?handler: untyped
+    ) ?{ (*untyped) -> untyped } -> void
+
+    def executable?: () -> bool
+    def call: (Hash[untyped, untyped] arguments, ?context: Context?) -> untyped
+
+    private
+
+    def normalize_parameters!: (untyped value) -> Hash[Symbol | String, untyped]?
+  end
+
+  class State < Data
+    attr_reader messages: Array[Message]
+    attr_reader data: Hash[untyped, untyped]
+
+    def self.new: (?messages: Array[Message] | Message, ?data: Hash[untyped, untyped]) -> instance
+    def initialize: (?messages: Array[Message] | Message, ?data: Hash[untyped, untyped]) -> void
+
+    def append_messages: (*untyped new_messages) -> State
+    def last_message: () -> Message?
+    def thinking: () -> Array[Thinking]
+    def []: (untyped key) -> untyped
+    def merge_data: (Hash[untyped, untyped] updates) -> State
+
+    private
+
+    def validate_message!: (untyped msg) -> Message
+  end
+
+  class Agent
+    attr_reader model: untyped
+    attr_reader tools: Array[Tool]
+    attr_reader tool_choice: (Symbol | String)?
+    attr_reader temperature: Float?
+    attr_reader max_output_tokens: Integer?
+    attr_reader cache: bool
+
+    def initialize: (
+      adapter: untyped,
+      model: untyped,
+      ?tools: Array[Tool | Hash[Symbol | String, untyped]],
+      ?system_instructions: untyped,
+      ?tool_choice: (Symbol | String | Tool)?,
+      ?temperature: Float?,
+      ?max_output_tokens: Integer?,
+      ?cache: bool,
+      ?messages_reader: untyped,
+      ?state_updater: untyped
+    ) -> void
+
+    def call: (untyped state, ?context: Context?) -> StepOutput
+
+    private
+
+    attr_reader adapter: untyped
+    attr_reader system_instructions: untyped
+    attr_reader messages_reader: untyped
+    attr_reader state_updater: untyped
+
+    def validate_dependencies!: (
+      adapter: untyped,
+      model: untyped,
+      system_instructions: untyped,
+      max_output_tokens: untyped,
+      messages_reader: untyped,
+      state_updater: untyped
+    ) -> void
+    def validate_system_instructions!: (untyped value) -> void
+    def validate_optional_callable!: (untyped callable, String field_name) -> void
+    def normalize_system_instructions_config: (untyped value) -> untyped
+    def validate_state_contract!: (untyped state) -> void
+    def read_messages: (untyped state, Context? context) -> Array[Message]
+    def update_state: (untyped state, Response response) -> untyped
+    def resolve_model: (untyped state, Context? context) -> String
+    def resolve_instructions: (untyped state, Context? context) -> Array[String]
+    def build_metadata: (Response response, String resolved_model) -> Hash[Symbol, untyped]
+  end
+
+  class ToolNode
+    DEFAULT_ERROR_FORMATTER: ^(StandardError, ToolCall) -> String
+
+    def initialize: (
+      tools: Array[Tool] | Hash[Symbol | String, untyped],
+      ?messages_reader: untyped,
+      ?state_updater: untyped,
+      ?handle_tool_errors: bool | singleton(StandardError) | Array[singleton(StandardError)],
+      ?error_formatter: untyped
+    ) -> void
+
+    def call: (untyped state, ?context: Context?) -> StepOutput
+
+    private
+
+    attr_reader registry: Hash[String, untyped]
+    attr_reader messages_reader: untyped
+    attr_reader state_updater: untyped
+    attr_reader error_matcher: bool | Array[singleton(StandardError)]
+    attr_reader error_formatter: untyped
+
+    def validate_state_contract!: (untyped state) -> void
+    def read_messages: (untyped state, Context? context) -> Array[untyped]
+    def update_state: (untyped state, Array[Message] tool_messages) -> untyped
+    def execute_tool_calls: (untyped state, Array[ToolCall] tool_calls, Context? context) -> StepOutput
+    def execute_single_call: (ToolCall tool_call, Context? context) -> [ Message, Hash[Symbol, untyped] ]
+    def ensure_arguments_valid!: (ToolCall tool_call) -> void
+    def serialize_result: (untyped result) -> String
+    def catch_error?: (StandardError error) -> bool
+    def noop_output: (untyped state) -> StepOutput
+    def build_registry!: (untyped tools) -> Hash[String, untyped]
+    def register_tool_object!: (Hash[String, untyped] registry_map, untyped tool) -> void
+    def register_hash_tool!: (Hash[String, untyped] registry_map, untyped raw_name, untyped handler) -> void
+    def validate_callable!: (untyped callable, String field_name) -> untyped
+    def validate_optional_callable!: (untyped callable, String field_name) -> untyped
+    def normalize_error_matcher!: (untyped handle_tool_errors) -> (bool | Array[singleton(StandardError)])
+    def ensure_standard_error_class!: (untyped klass) -> void
+  end
+
+  class ToolsCondition
+    DEFAULT_INSTANCE: ToolsCondition
+
+    attr_reader tools_node: Symbol | String
+    attr_reader end_node: Symbol | String
+
+    def self.call: (untyped state, ?context: Context?) -> (Symbol | String)
+
+    def initialize: (
+      ?tools_node: Symbol | String,
+      ?end_node: Symbol | String,
+      ?messages_reader: untyped
+    ) -> void
+
+    def call: (untyped state, ?context: Context?) -> (Symbol | String)
+
+    private
+
+    attr_reader messages_reader: untyped
+
+    def read_last_message: (untyped state, Context? context) -> untyped
+    def validate_target!: (untyped value, String field_name) -> (Symbol | String)
+  end
+end

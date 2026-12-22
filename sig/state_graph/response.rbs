@@ -1,0 +1,67 @@
+module StateGraph
+  class Usage < Data
+    attr_reader input_tokens: Integer
+    attr_reader output_tokens: Integer
+    attr_reader cache_read_tokens: Integer
+    attr_reader cache_write_tokens: Integer
+
+    def self.new: (
+      ?input_tokens: Integer,
+      ?output_tokens: Integer,
+      ?cache_read_tokens: Integer,
+      ?cache_write_tokens: Integer
+    ) -> instance
+
+    def initialize: (
+      ?input_tokens: Integer,
+      ?output_tokens: Integer,
+      ?cache_read_tokens: Integer,
+      ?cache_write_tokens: Integer
+    ) -> void
+
+    def total_tokens: () -> Integer
+    def +: (Usage? other) -> Usage
+  end
+
+  class Response < Data
+    attr_reader content: String
+    attr_reader parsed: Hash[untyped, untyped]?
+    attr_reader model: String?
+    attr_reader usage: Usage
+    attr_reader duration_ms: Integer
+    attr_reader raw: untyped
+    attr_reader finish_reason: Symbol?
+    attr_reader provider: String?
+    attr_reader tool_calls: Array[ToolCall]
+    attr_reader thinking: Thinking?
+
+    def self.new: (
+      content: untyped,
+      ?parsed: Hash[untyped, untyped]?,
+      ?model: String?,
+      ?usage: Usage?,
+      ?duration_ms: Integer,
+      ?raw: untyped,
+      ?finish_reason: (Symbol | String)?,
+      ?provider: (String | Symbol)?,
+      ?tool_calls: Array[ToolCall | Hash[Symbol | String, untyped]],
+      ?thinking: (Thinking | Hash[Symbol | String, untyped])?
+    ) -> instance
+
+    def initialize: (
+      content: untyped,
+      ?parsed: Hash[untyped, untyped]?,
+      ?model: String?,
+      ?usage: Usage?,
+      ?duration_ms: Integer,
+      ?raw: untyped,
+      ?finish_reason: (Symbol | String)?,
+      ?provider: (String | Symbol)?,
+      ?tool_calls: Array[ToolCall | Hash[Symbol | String, untyped]],
+      ?thinking: (Thinking | Hash[Symbol | String, untyped])?
+    ) -> void
+
+    def tool_calls?: () -> bool
+    def to_message: () -> Message
+  end
+end

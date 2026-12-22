@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: [ "3.3", "3.4", "4.0" ]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+
+      - name: Run test suite
+        run: bundle exec rspec
+
+      - name: Typecheck RBS signatures
+        run: bundle exec steep check
+
+      - name: Lint code style
+        run: bundle exec rubocop
+
+      - name: Build gem with strict validation
+        run: |
+          gem build state_graph.gemspec --strict
+          rm -f state_graph-*.gem

@@ -1,0 +1,102 @@
+module StateGraph
+  class Error < StandardError
+  end
+
+  class ConfigurationError < Error
+  end
+
+  class UnknownToolError < Error
+    attr_reader tool_name: String
+    attr_reader tool_call_id: String?
+
+    def initialize: (?String? message, tool_name: String | Symbol, ?tool_call_id: (String | Symbol)?) -> void
+  end
+
+  module TraceTelemetry
+    def trace: () -> Array[TraceStep]
+    def total_duration_ms: () -> Integer
+    def total_usage: () -> Usage
+    def thinking: () -> Array[Thinking]
+  end
+
+  class MaxStepsExceededError < Error
+    include TraceTelemetry
+
+    attr_reader max_steps: Integer
+    attr_reader trace: Array[TraceStep]
+
+    def initialize: (?String? message, max_steps: Integer, trace: Array[TraceStep]) -> void
+  end
+
+  class AdapterError < Error
+    attr_reader cause_error: StandardError?
+    attr_reader retryable: bool
+    attr_reader status_code: Integer?
+    attr_reader usage: Usage?
+    attr_reader attempts: Integer?
+
+    def initialize: (
+      ?String? message,
+      ?cause_error: StandardError?,
+      ?usage: Usage?,
+      ?retryable: bool,
+      ?status_code: Integer?,
+      ?attempts: Integer?
+    ) -> void
+
+    def retryable?: () -> bool
+    def with_context: (?usage: Usage?, ?attempts: Integer?) -> AdapterError
+  end
+
+  class NodeExecutionError < Error
+    include TraceTelemetry
+
+    attr_reader node_name: Symbol | String
+    attr_reader step_number: Integer
+    attr_reader state: untyped
+    attr_reader trace: Array[TraceStep]
+
+    def initialize: (?String? message, node_name: Symbol | String, step_number: Integer, state: untyped, trace: Array[TraceStep]) -> void
+  end
+
+  class RoutingError < Error
+    include TraceTelemetry
+
+    attr_reader node_name: Symbol | String
+    attr_reader step_number: Integer
+    attr_reader state: untyped
+    attr_reader trace: Array[TraceStep]
+
+    def initialize: (?String? message, node_name: Symbol | String, step_number: Integer, state: untyped, trace: Array[TraceStep]) -> void
+  end
+
+  class SchemaValidationError < Error
+    attr_reader raw_payload: untyped
+    attr_reader validation_error: Exception?
+
+    def initialize: (?String? message, ?raw_payload: untyped, ?validation_error: Exception?) -> void
+  end
+
+  class ValidationExhaustedError < Error
+    attr_reader attempts: Integer
+    attr_reader last_error: SchemaValidationError?
+    attr_reader usage: Usage
+    attr_reader model: String?
+    attr_reader provider: String?
+    attr_reader finish_reason: Symbol?
+    attr_reader raw_content: String?
+    attr_reader duration_ms: Integer
+
+    def initialize: (
+      ?String? message,
+      attempts: Integer,
+      last_error: SchemaValidationError?,
+      usage: Usage,
+      ?model: (String | Symbol)?,
+      ?provider: (String | Symbol)?,
+      ?finish_reason: (String | Symbol)?,
+      ?raw_content: String?,
+      ?duration_ms: Integer
+    ) -> void
+  end
+end

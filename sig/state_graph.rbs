@@ -1,0 +1,3 @@
+module StateGraph
+  FINISH: Symbol
+end

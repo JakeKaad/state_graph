@@ -1,0 +1,196 @@
+module StateGraph
+  module Adapters
+    class Thinking
+      def initialize: (adapter: untyped) -> void
+      def encode: (StateGraph::Thinking? thinking, target: untyped, request: Request, ?context: untyped) -> untyped
+      def decode: (untyped raw_response, request: Request, ?tool_calls: Array[StateGraph::ToolCall]) -> StateGraph::Thinking?
+
+      private
+
+      attr_reader adapter: untyped
+
+      def encode_thinking: (StateGraph::Thinking thinking, target: untyped, request: Request, context: untyped) -> untyped
+      def decode_thinking: (untyped raw_response, request: Request, tool_calls: Array[StateGraph::ToolCall]) -> untyped
+    end
+
+    class Tools
+      def initialize: (adapter: untyped) -> void
+      def encode_definitions: (Array[StateGraph::Tool] tools, tool_choice: (Symbol | String)?, target: untyped, request: Request) -> untyped
+      def encode_calls: (Array[StateGraph::ToolCall] tool_calls, target: untyped, request: Request) -> untyped
+      def decode_calls: (untyped raw_response, request: Request) -> Array[StateGraph::ToolCall]
+
+      private
+
+      attr_reader adapter: untyped
+
+      def encode_tool_definitions: (Array[StateGraph::Tool] tools, tool_choice: (Symbol | String)?, target: untyped, request: Request) -> untyped
+      def encode_tool_calls: (Array[StateGraph::ToolCall] tool_calls, target: untyped, request: Request) -> untyped
+      def decode_tool_calls: (untyped raw_response, request: Request) -> untyped
+    end
+
+    class Usage
+      def initialize: (adapter: untyped) -> void
+      def decode: (untyped raw_response, request: Request) -> StateGraph::Usage
+
+      private
+
+      attr_reader adapter: untyped
+
+      def decode_usage: (untyped raw_response, request: Request) -> untyped
+      def coerce_usage: (untyped value) -> StateGraph::Usage
+    end
+
+    class Errors
+      DEFAULT_RESULT: Hash[Symbol, untyped]
+
+      def initialize: (adapter: untyped) -> void
+      def classify: (StandardError error) -> Hash[Symbol, untyped]
+
+      private
+
+      attr_reader adapter: untyped
+
+      def classify_error: (StandardError error) -> Hash[Symbol, untyped]
+      def normalize_result: (untyped result) -> Hash[Symbol, untyped]
+    end
+
+    class Base
+      CAPABILITY_BASES: Hash[Symbol, singleton(Thinking) | singleton(Tools) | singleton(Usage) | singleton(Errors)]
+
+      def complete: (Request request) -> Response
+
+      private
+
+      # protected in Ruby; RBS only models public/private
+      def thinking_adapter: () -> Thinking
+      def tools_adapter: () -> Tools
+      def usage_adapter: () -> Usage
+      def errors_adapter: () -> Errors
+      def prepare_call: (Request request) -> untyped
+      def perform_call: (untyped prepared, Request request) -> untyped
+      def normalize_response: (untyped raw_response, request: Request, duration_ms: Integer) -> Response
+      def classify_error: (StandardError error) -> Hash[Symbol, untyped]
+      def adapter_name: () -> String
+
+      def resolve_capability: (Symbol const_name) -> untyped
+      def lookup_capability_class: (Symbol const_name, untyped base_class) -> untyped
+    end
+
+    class RubyLLM < Base
+      class Thinking < Adapters::Thinking
+        private
+
+        def encode_thinking: (StateGraph::Thinking thinking, target: untyped, request: Request, context: untyped) -> untyped
+        def decode_thinking: (untyped raw_message, request: Request, tool_calls: Array[StateGraph::ToolCall]) -> StateGraph::Thinking?
+        def build_replay_usage_entries: (untyped chat, StateGraph::Thinking thinking, Request request) -> Array[untyped]?
+        def ruby_llm_chat?: (untyped chat) -> bool
+        def ruby_llm_usage_entry_class: () -> untyped
+        def extract_producing_model: (untyped raw_message) -> String?
+        def extract_thinking_field: (untyped raw_thinking, Symbol field) -> untyped
+      end
+
+      class Tools < Adapters::Tools
+        class ToolDefinitionBridge < Data
+          attr_reader name: String
+          attr_reader description: String?
+          attr_reader parameters_schema: Hash[Symbol | String, untyped]?
+
+          def self.new: (
+            name: String,
+            description: String?,
+            parameters_schema: Hash[Symbol | String, untyped]?
+          ) -> instance
+
+          def initialize: (
+            name: String,
+            description: String?,
+            parameters_schema: Hash[Symbol | String, untyped]?
+          ) -> void
+
+          def qualified_name: () -> String
+          def namespace: () -> nil
+          def declared_parameters: () -> Hash[untyped, untyped]
+          def provider_options: () -> Hash[untyped, untyped]
+          def deferred?: () -> bool
+        end
+
+        private
+
+        def encode_tool_definitions: (Array[StateGraph::Tool] tools, tool_choice: (Symbol | String)?, target: untyped, request: Request) -> untyped
+        def encode_tool_calls: (Array[StateGraph::ToolCall] tool_calls, target: untyped, request: Request) -> untyped
+        def decode_tool_calls: (untyped raw_message, request: Request) -> Array[StateGraph::ToolCall]
+        def format_outgoing_tool_calls: (Array[StateGraph::ToolCall] tool_calls) -> Hash[String, Hash[Symbol, untyped]]
+        def normalize_tool_call: (untyped call) -> StateGraph::ToolCall
+        def assign_provider_call_id!: (Hash[Symbol, untyped] metadata, untyped value) -> String?
+      end
+
+      class Usage < Adapters::Usage
+        private
+
+        def decode_usage: (untyped raw_message, request: Request) -> Hash[Symbol, Integer]?
+      end
+
+      class Errors < Adapters::Errors
+        TRANSIENT_ERROR_CLASS_NAMES: Array[String]
+        RETRYABLE_STATUS_CODES: Array[Integer]
+
+        private
+
+        def classify_error: (StandardError error) -> Hash[Symbol, untyped]
+      end
+
+      def initialize: (
+        ?chat_factory: untyped,
+        ?context: untyped,
+        ?provider: (String | Symbol)?,
+        ?assume_model_exists: bool,
+        ?fallbacks: Array[String | Symbol],
+        ?drop_unsupported: bool,
+        ?cache_options: Hash[Symbol, untyped]?,
+        ?strict: bool
+      ) -> void
+
+      private
+
+      # protected in Ruby; RBS only models public/private
+      def prepare_call: (Request request) -> untyped
+      def perform_call: (untyped chat, Request request) -> untyped
+      def normalize_response: (untyped raw_message, request: Request, duration_ms: Integer) -> Response
+
+      attr_reader chat_factory: untyped
+      attr_reader context: untyped
+      attr_reader provider: (String | Symbol)?
+      attr_reader assume_model_exists: bool
+      attr_reader fallbacks: Array[String | Symbol]
+      attr_reader drop_unsupported: bool
+      attr_reader cache_options: Hash[Symbol, untyped]?
+      attr_reader strict: bool
+
+      def build_chat: (Request request) -> untyped
+      def apply_instructions: (untyped chat, Request request) -> void
+      def apply_options: (untyped chat, Request request) -> void
+      def apply_caching: (untyped chat) -> void
+      def build_schema_payload: (Request request) -> untyped
+      def append_messages: (untyped chat, Request request) -> void
+      def build_message_attrs: (untyped chat, Message message, Request request) -> Hash[Symbol, untyped]
+      def parse_structured_content: (untyped raw_message, Request request) -> Hash[untyped, untyped]?
+      def serialize_content: (untyped value) -> String
+    end
+
+    class Scripted < Base
+      def initialize: (?responses: Array[untyped] | untyped) -> void
+      def requests: () -> Array[Request]
+
+      private
+
+      # protected in Ruby; RBS only models public/private
+      def prepare_call: (Request request) -> untyped
+      def perform_call: (untyped entry, Request request) -> untyped
+      def normalize_response: (untyped raw_response, request: Request, duration_ms: Integer) -> Response
+
+      attr_reader queue: Array[untyped]
+      attr_reader recorded_requests: Array[Request]
+      attr_reader mutex: Mutex
+    end
+  end
+end
