@@ -15,4 +15,16 @@ module StateGraph
     def self.call_with_optional_context: (untyped callable, untyped state, Context? context) -> untyped
     def self.accepts_context_keyword?: (untyped callable) -> bool
   end
+
+  module JsonCodec
+    TYPE_KEY: String
+
+    def self.encode: (untyped value) -> untyped
+    def self.decode: (untyped value) -> untyped
+
+    private
+
+    def self.decode_hash: (Hash[untyped, untyped] hash) -> untyped
+    def self.built_in_types: () -> Hash[String, untyped]
+  end
 end

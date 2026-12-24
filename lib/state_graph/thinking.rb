@@ -1,3 +1,5 @@
+require "json"
+
 module StateGraph
   # Immutable normalized reasoning/thinking metadata captured across LLM providers.
   # Preserves opaque signatures (Anthropic, OpenAI Responses, Gemini) for multi-turn replay
@@ -49,6 +51,34 @@ module StateGraph
       }.compact
     end
 
+    def self.from_h(hash, decoder: nil)
+      attrs = Collection.symbolize_keys(hash)
+      decode_fn = decoder || ->(value) { JsonCodec.decode(value) }
+      new(
+        text: attrs[:text],
+        signature: attrs[:signature],
+        provider: attrs[:provider],
+        model: attrs[:model],
+        raw_blocks: decode_fn.call(attrs[:raw_blocks])
+      )
+    end
+
+    def as_json(_options = nil, encoder: nil, **_kwargs)
+      encode_fn = encoder || ->(value) { JsonCodec.encode(value) }
+      {
+        "__sg_type__" => "Thinking",
+        "text" => text,
+        "signature" => signature,
+        "provider" => provider,
+        "model" => model,
+        "raw_blocks" => encode_fn.call(raw_blocks)
+      }
+    end
+
+    def to_json(*args)
+      args.empty? ? JSON.generate(as_json) : JSON.generate(as_json, args[0])
+    end
+
     def inspect
       fields = members.map do |member|
         value = member == :signature && !signature.nil? ? "[REDACTED]" : public_send(member).inspect
@@ -63,7 +93,9 @@ module StateGraph
       return nil if value.nil?
 
       text = value.to_s
-      text.empty? ? nil : text
+      return nil if text.empty?
+
+      text.frozen? ? text : text.dup.freeze
     end
 
     def normalize_text(value, signature, raw_blocks)
@@ -72,7 +104,7 @@ module StateGraph
       text = value.is_a?(String) ? value : value.to_s
       return nil if text.empty? && signature.nil? && raw_blocks.nil?
 
-      text
+      text.frozen? ? text : text.dup.freeze
     end
 
     def normalize_raw_blocks(value)
@@ -86,7 +118,9 @@ module StateGraph
       return nil if value.nil?
 
       text = value.to_s
-      text.empty? ? nil : text
+      return nil if text.empty?
+
+      text.frozen? ? text : text.dup.freeze
     end
   end
 end

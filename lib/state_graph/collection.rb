@@ -29,6 +29,16 @@ module StateGraph
           value.map { |entry| deep_freeze(entry) }.freeze
         when String
           value.frozen? ? value : value.dup.freeze
+        when Data
+          # @type var frozen_members: Hash[Symbol, untyped]
+          frozen_members = {}
+          changed = false
+          value.to_h.each do |member, entry|
+            frozen_entry = deep_freeze(entry)
+            frozen_members[member] = frozen_entry
+            changed = true unless frozen_entry.equal?(entry)
+          end
+          changed ? value.public_send(:with, **frozen_members) : value
         else
           value
         end
