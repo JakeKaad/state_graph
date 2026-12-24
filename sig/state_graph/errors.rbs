@@ -99,4 +99,31 @@ module StateGraph
       ?duration_ms: Integer
     ) -> void
   end
+
+  class CheckpointError < Error
+    include TraceTelemetry
+
+    attr_reader thread_id: String?
+    attr_reader checkpoint_id: String?
+    attr_reader state: untyped
+    attr_reader trace: Array[TraceStep]
+    attr_reader cause_error: Exception?
+
+    def initialize: (
+      ?String? message,
+      ?thread_id: (String | Symbol)?,
+      ?checkpoint_id: (String | Symbol)?,
+      ?state: untyped,
+      ?trace: Array[TraceStep],
+      ?cause_error: Exception?
+    ) -> void
+
+    def with_context: (?state: untyped, ?trace: Array[TraceStep]) -> CheckpointError
+  end
+
+  class CheckpointNotFoundError < CheckpointError
+  end
+
+  class CheckpointConflictError < CheckpointError
+  end
 end
