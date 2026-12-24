@@ -1,0 +1,226 @@
+module StateGraph
+  class Checkpoint < Data
+    attr_reader thread_id: String
+    attr_reader checkpoint_id: String
+    attr_reader parent_id: String?
+    attr_reader node_name: Symbol | String
+    attr_reader next_node: Symbol | String
+    attr_reader state: untyped
+    attr_reader metadata: Hash[untyped, untyped]
+    attr_reader created_at: Time
+
+    def self.new: (
+      thread_id: String,
+      node_name: Symbol | String,
+      next_node: Symbol | String,
+      state: untyped,
+      ?checkpoint_id: String,
+      ?parent_id: String?,
+      ?metadata: Hash[untyped, untyped],
+      ?created_at: Time
+    ) -> instance
+
+    def initialize: (
+      thread_id: String,
+      node_name: Symbol | String,
+      next_node: Symbol | String,
+      state: untyped,
+      ?checkpoint_id: String,
+      ?parent_id: String?,
+      ?metadata: Hash[untyped, untyped],
+      ?created_at: Time
+    ) -> void
+
+    def finished?: () -> bool
+
+    private
+
+    def validate_required_string!: (untyped value, Symbol field) -> String
+    def validate_optional_string!: (untyped value, Symbol field) -> String?
+    def validate_node_ref!: (untyped value, Symbol field) -> (Symbol | String)
+  end
+
+  module Checkpointers
+    interface _Checkpointer
+      def save: (Checkpoint checkpoint) -> Checkpoint
+      def latest: (thread_id: String) -> Checkpoint?
+      def fetch: (thread_id: String, checkpoint_id: String) -> Checkpoint?
+      def history: (thread_id: String, ?limit: Integer?) -> Array[Checkpoint]
+    end
+
+    interface _Serializer
+      def dump: (untyped value) -> String
+      def load: (String payload) -> untyped
+    end
+
+    class JsonSerializer
+      TYPE_KEY: String
+      BUILT_IN_TYPES: Hash[String, untyped]
+
+      def initialize: (?types: Array[untyped] | untyped) -> void
+      def dump: (untyped value) -> String
+      def load: (String payload) -> untyped
+
+      private
+
+      attr_reader data_types: Hash[String, untyped]
+      attr_reader custom_types: Hash[String, untyped]
+
+      def register_type!: (
+        untyped klass,
+        data_types: Hash[String, untyped],
+        custom_types: Hash[String, untyped]
+      ) -> void
+      def custom_as_json_defined?: (untyped klass) -> bool
+      def accepts_keyword?: (Method method_obj, Symbol keyword) -> bool
+      def encode_value: (untyped value) -> untyped
+      def encode_hash: (Hash[untyped, untyped] hash) -> Hash[untyped, untyped]
+      def encode_object: (untyped value) -> Hash[String, untyped]
+      def built_in_instance?: (untyped value) -> bool
+      def encode_custom_object: (untyped value, String class_name) -> Hash[String, untyped]
+      def decode_value: (untyped raw) -> untyped
+      def decode_tagged: (Hash[untyped, untyped] raw) -> untyped
+      def decode_symbol: (Hash[untyped, untyped] raw) -> Symbol
+      def decode_time: (Hash[untyped, untyped] raw) -> Time
+      def decode_built_in: (String type_name, Hash[untyped, untyped] raw) -> untyped
+      def decode_tagged_hash: (untyped entries) -> Hash[untyped, untyped]
+      def decode_custom_data: (Hash[untyped, untyped] raw) -> untyped
+      def decode_custom_object: (Hash[untyped, untyped] raw) -> untyped
+    end
+
+    class Base
+      UNSET_PARENT: Object
+
+      def save: (Checkpoint checkpoint, ?expected_parent_id: untyped) -> Checkpoint
+      def latest: (thread_id: String) -> Checkpoint?
+      def fetch: (thread_id: String, checkpoint_id: String) -> Checkpoint?
+      def history: (thread_id: String, ?limit: Integer?) -> Array[Checkpoint]
+
+      private
+
+      # protected in Ruby; RBS only models public/private
+      def write_checkpoint: (Checkpoint checkpoint) -> Checkpoint
+      def read_latest: (thread_id: String) -> Checkpoint?
+      def read_checkpoint: (thread_id: String, checkpoint_id: String) -> Checkpoint?
+      def read_history: (thread_id: String, limit: Integer?) -> Array[Checkpoint]
+      def checkpointer_name: () -> String
+      def validate_serializer!: (untyped serializer) -> _Serializer
+      def encode_node_ref: (Symbol | String node) -> [ String, String ]
+      def decode_node_ref: (untyped raw, untyped type) -> (Symbol | String)
+      def time_to_unix_ns: (Time time) -> Integer
+      def unix_ns_to_time: (untyped ns) -> Time
+
+      def dispatch_write_checkpoint: (Checkpoint checkpoint, expected_parent_id: untyped) -> Checkpoint
+      def validate_id!: (untyped value, Symbol field) -> String
+      def validate_limit!: (untyped limit) -> Integer?
+    end
+
+    class MemorySaver < Base
+      def initialize: () -> void
+
+      private
+
+      # protected in Ruby; RBS only models public/private
+      def write_checkpoint: (Checkpoint checkpoint, ?expected_parent_id: untyped) -> Checkpoint
+      def read_latest: (thread_id: String) -> Checkpoint?
+      def read_checkpoint: (thread_id: String, checkpoint_id: String) -> Checkpoint?
+      def read_history: (thread_id: String, limit: Integer?) -> Array[Checkpoint]
+
+      attr_reader mutex: Mutex
+      attr_reader threads: Hash[String, Array[Checkpoint]]
+      attr_reader index: Hash[String, Hash[String, Checkpoint]]
+    end
+
+    class Memory = MemorySaver
+
+    class Postgres < Base
+      TABLE_NAME_PATTERN: Regexp
+      MAX_IDENTIFIER_BYTES: Integer
+      UNIQUE_VIOLATION_SQLSTATE: String
+      SELECT_COLUMNS: String
+
+      def self.schema_sql: (?table_name: String) -> String
+      def self.validate_table_name!: (untyped table_name) -> String
+      def self.quote_table_name: (String table_name) -> String
+      def self.index_name_for: (String table_name) -> String
+
+      def initialize: (
+        ?connection: untyped,
+        ?pool: untyped,
+        ?url: String?,
+        ?table_name: String,
+        ?serializer: _Serializer
+      ) -> void
+
+      def close: () -> untyped
+
+      private
+
+      # protected in Ruby; RBS only models public/private
+      def write_checkpoint: (Checkpoint checkpoint, ?expected_parent_id: untyped) -> Checkpoint
+      def read_latest: (thread_id: String) -> Checkpoint?
+      def read_checkpoint: (thread_id: String, checkpoint_id: String) -> Checkpoint?
+      def read_history: (thread_id: String, limit: Integer?) -> Array[Checkpoint]
+
+      attr_reader connection: untyped
+      attr_reader pool: untyped
+      attr_reader connection_mutex: Mutex?
+      attr_reader table_name: String
+      attr_reader quoted_table_name: String
+      attr_reader serializer: _Serializer
+
+      def insert_checkpoint!: (Checkpoint checkpoint, params: Array[untyped], expected_parent_id: untyped) -> void
+      def exec_query: (String sql, Array[untyped] params) -> Array[Hash[untyped, untyped]]
+      def resolve_connection_source!: (connection: untyped, pool: untyped, url: untyped) -> [ untyped, untyped ]
+      def valid_connection?: (untyped conn) -> bool
+      def with_connection: [T] () { (untyped) -> T } -> T
+      def unwrap_raw_connection: [T] (untyped conn) { (untyped) -> T } -> T
+      def decode_row: (Hash[untyped, untyped] row) -> Checkpoint
+      def decode_json_column: (untyped raw) -> untyped
+      def unique_violation?: (untyped error) -> bool
+      def error_result_sqlstate: (untyped error) -> untyped
+    end
+
+    class Redis < Base
+      SAVE_SCRIPT: String
+      LATEST_SCRIPT: String
+      HISTORY_SCRIPT: String
+
+      def initialize: (
+        ?client: untyped,
+        ?pool: untyped,
+        ?url: String?,
+        ?key_prefix: String,
+        ?ttl: Integer?,
+        ?serializer: _Serializer
+      ) -> void
+
+      def close: () -> untyped
+
+      private
+
+      # protected in Ruby; RBS only models public/private
+      def write_checkpoint: (Checkpoint checkpoint, ?expected_parent_id: untyped) -> Checkpoint
+      def read_latest: (thread_id: String) -> Checkpoint?
+      def read_checkpoint: (thread_id: String, checkpoint_id: String) -> Checkpoint?
+      def read_history: (thread_id: String, limit: Integer?) -> Array[Checkpoint]
+
+      attr_reader client: untyped
+      attr_reader pool: untyped
+      attr_reader key_prefix: String
+      attr_reader ttl: Integer?
+      attr_reader serializer: _Serializer
+
+      def resolve_client_source!: (client: untyped, pool: untyped, url: untyped) -> [ untyped, untyped ]
+      def validate_key_prefix!: (untyped prefix) -> String
+      def validate_ttl!: (untyped value) -> Integer?
+      def encode_cas_arg: (untyped expected_parent_id) -> String
+      def with_client: [T] () { (untyped) -> T } -> T
+      def hash_tag_for: (String thread_id) -> String
+      def items_key: (String thread_id) -> String
+      def order_key: (String thread_id) -> String
+      def encode_envelope: (Checkpoint checkpoint) -> String
+      def decode_envelope: (String raw) -> Checkpoint
+    end
+  end
+end
