@@ -14,6 +14,7 @@ Build explicit, immutable, testable AI workflows in idiomatic Ruby—no metaclas
 - [Runnable Example: Cyclic Draft / Critic / Revise Workflow](#runnable-example-cyclic-draft--critic--revise-workflow)
 - [Runnable Example: ReAct Tool-Calling Loop & Reasoning Signatures](#runnable-example-react-tool-calling-loop--reasoning-signatures)
 - [Adapters](#adapters)
+- [Checkpointing & Time-Travel History](#checkpointing--time-travel-history)
 - [Hooks, Observers & Error Telemetry](#hooks-observers--error-telemetry)
 - [RBS / Steep Type Checking](#rbs--steep-type-checking)
 - [Development](#development)
@@ -25,7 +26,7 @@ Build explicit, immutable, testable AI workflows in idiomatic Ruby—no metaclas
 - **Schema validation with reflection retries:** `StateGraph::StructuredNode` pairs any JSON Schema `Hash` with a consumer parser callable and feeds validation errors back to the model up to `max_retries`.
 - **Cyclic workflows & ReAct loops:** First-class `targets:` maps, `StateGraph::State`, `Agent`, `Tool`, `ToolNode`, `ToolsCondition`, and `Thinking` signature preservation across turns.
 - **Simple, uniform adapter contract:** Subclass `StateGraph::Adapters::Base` and implement three focused hooks (`prepare_call`, `perform_call`, `normalize_response`)—or pass any duck-typed object responding to `#complete(Request) -> Response`.
-- **Zero framework lock-in:** Pure Ruby with zero runtime dependencies; `ruby_llm` (`~> 2.0`) is optional and loaded lazily only when `StateGraph::Adapters::RubyLLM` is invoked.
+- **Zero framework lock-in:** Pure Ruby with zero runtime dependencies; `ruby_llm` (`~> 2.0`), `pg`, and `redis` are optional and loaded lazily only when invoked.
 
 ## Requirements & Installation
 
@@ -420,6 +421,34 @@ Adapters inheriting from `StateGraph::Adapters::Base` can opt into standardized 
 
 Each base class standardizes initialization (`initialize(adapter:)`) and output coercion while keeping provider logic inside `private` hooks. When omitted, `Base` automatically supplies the base class Null Object (`thinking_adapter`, `tools_adapter`, `usage_adapter`, `errors_adapter`). Subclasses inherit parent codecs and may override any single capability selectively.
 
+## Checkpointing & Time-Travel History
+
+Pass any `StateGraph::Checkpointers::Base` subclass (or 4-method duck type implementing `#save`, `#latest`, `#fetch`, and `#history`) to `Runner.new(graph:, checkpointer:)` to persist immutable, `parent_id`-linked `StateGraph::Checkpoint` snapshots after every completed, routed step:
+
+```ruby
+checkpointer = StateGraph::Checkpointers::MemorySaver.new # alias: Checkpointers::Memory
+runner = StateGraph::Runner.new(graph: graph, checkpointer: checkpointer)
+
+# Initial run on a logical thread
+result = runner.call(initial_state, thread_id: "flow-42")
+
+# Inspect chronological history (oldest -> newest)
+history = runner.history(thread_id: "flow-42")
+first_cp = history.first
+
+# Resume from latest checkpoint after a node/routing failure
+runner.call(thread_id: "flow-42")
+
+# Time-travel fork from any historical checkpoint (optional state override)
+runner.call(edited_state, thread_id: "flow-42", checkpoint_id: first_cp.checkpoint_id)
+```
+
+- **Resume safety & optimistic concurrency:** Omitting `initial_state` resumes an unfinished thread from `latest.next_node` (or returns an idempotent completed `RunResult` if already finished). Passing `initial_state` on a finished thread starts a new turn chained to `latest.checkpoint_id`; passing `initial_state` on an unfinished thread without `checkpoint_id:` raises `ConfigurationError`. Linear writes enforce atomic head compare-and-swap and raise `CheckpointConflictError` if another worker advances the thread concurrently.
+- **`Checkpointers::MemorySaver` (`Memory`):** Thread-safe (`Mutex`) in-memory store for unit tests, local dev, and single-process scripts (not shared across pods/processes).
+- **`Checkpointers::Postgres`:** Durable multi-pod Kubernetes backend backed by `JSONB` + `BIGSERIAL` ordering and advisory-lock head CAS. Accepts `pool:` (including `ActiveRecord::Base.connection_pool` or `connection_pool`), `connection:`, or `url:` (lazy `require "pg"`). Host apps own migrations—run `bin/rails generate state_graph:postgres` in Rails or use `Checkpointers::Postgres.schema_sql` for non-Rails migration tools (no runtime DDL is ever executed). Call `#close` when finished with unpooled `url:` connections.
+- **`Checkpointers::Redis`:** Fast multi-pod backend using Cluster-safe percent-encoded `{thread_id}` hash tags, atomic Lua scripts, and optional `ttl:`. Accepts `pool:`, `client:`, or `url:` (lazy `require "redis"`). **Operational note:** configure Redis with `maxmemory-policy noeviction` for durable checkpoint retention so `:order` and `:items` keys cannot be evicted independently.
+- **OO JSON Serialization:** `State`, `Message`, `ToolCall`, `Thinking`, and `Usage` implement ActiveSupport-compatible `#as_json(_options = nil, encoder: nil)`, `#to_json(*args)`, and `.from_h(hash, decoder: nil)`. `Checkpointers::JsonSerializer` dispatches safely against an explicit allowlist (zero `Marshal.load` or dynamic `const_get`); register custom `Data.define` structs or `#as_json`/`.from_h` classes via `JsonSerializer.new(types: [ MyState ])`.
+
 ## Hooks, Observers & Error Telemetry
 
 `StateGraph::Runner` accepts optional `around_step:` callables (`#call(context, state, &step)`) that wrap node execution in onion order—compatible with tracing helpers such as OpenTelemetry's `tracer.in_span`—while keeping post-step `observers` isolated via `on_observer_error`:
@@ -448,6 +477,9 @@ All runtime errors inherit from `StateGraph::Error`:
 | `NodeExecutionError` | Node raises during execution (original exception on `#cause`) | `node_name`, `step_number`, `state`, `trace`, `total_usage`, `total_duration_ms`, `thinking` |
 | `RoutingError` | Outgoing edge raises after node completes (original on `#cause`) | `node_name`, `step_number`, `state` (post-node), `trace`, `total_usage`, `total_duration_ms`, `thinking` |
 | `MaxStepsExceededError` | Execution exceeds `Graph#max_steps` | `max_steps`, `trace`, `total_usage`, `total_duration_ms`, `thinking` |
+| `CheckpointError` | Checkpointer persistence, lookup, serialization, or topology-mismatch failure | `thread_id`, `checkpoint_id`, `state`, `trace`, `cause_error`, `total_usage`, `total_duration_ms`, `thinking` |
+| `CheckpointNotFoundError` | Requested `checkpoint_id` does not exist for `thread_id` | Inherits `CheckpointError` |
+| `CheckpointConflictError` | Concurrent writer advanced a thread's head checkpoint during linear save | Inherits `CheckpointError` |
 
 Pass `raise_on_error: false` to `Runner#call` to receive a failed `StateGraph::RunResult` (`result.failed? == true`, `result.error`, `result.state`, `result.trace`, `result.total_usage`) instead of raising.
 
