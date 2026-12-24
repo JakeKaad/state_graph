@@ -34,6 +34,9 @@ module StateGraph
     ) -> void
 
     def tool_calls?: () -> bool
+    def self.from_h: (Hash[untyped, untyped] hash, ?decoder: untyped) -> Message
+    def as_json: (?untyped _options, ?encoder: untyped, **untyped _kwargs) -> Hash[String, untyped]
+    def to_json: (*untyped args) -> String
 
     private
 

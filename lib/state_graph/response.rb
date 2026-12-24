@@ -1,3 +1,5 @@
+require "json"
+
 module StateGraph
   # Immutable token consumption metrics returned by an adapter.
   Usage = Data.define(:input_tokens, :output_tokens, :cache_read_tokens, :cache_write_tokens)
@@ -24,6 +26,30 @@ module StateGraph
         cache_read_tokens: cache_read_tokens + other.cache_read_tokens,
         cache_write_tokens: cache_write_tokens + other.cache_write_tokens
       )
+    end
+
+    def self.from_h(hash, decoder: nil)
+      attrs = Collection.symbolize_keys(hash)
+      new(
+        input_tokens: attrs.fetch(:input_tokens, 0),
+        output_tokens: attrs.fetch(:output_tokens, 0),
+        cache_read_tokens: attrs.fetch(:cache_read_tokens, 0),
+        cache_write_tokens: attrs.fetch(:cache_write_tokens, 0)
+      )
+    end
+
+    def as_json(_options = nil, encoder: nil, **_kwargs)
+      {
+        "__sg_type__" => "Usage",
+        "input_tokens" => input_tokens,
+        "output_tokens" => output_tokens,
+        "cache_read_tokens" => cache_read_tokens,
+        "cache_write_tokens" => cache_write_tokens
+      }
+    end
+
+    def to_json(*args)
+      args.empty? ? JSON.generate(as_json) : JSON.generate(as_json, args[0])
     end
   end
 

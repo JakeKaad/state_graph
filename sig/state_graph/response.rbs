@@ -21,6 +21,9 @@ module StateGraph
 
     def total_tokens: () -> Integer
     def +: (Usage? other) -> Usage
+    def self.from_h: (Hash[untyped, untyped] hash, ?decoder: untyped) -> Usage
+    def as_json: (?untyped _options, ?encoder: untyped, **untyped _kwargs) -> Hash[String, untyped]
+    def to_json: (*untyped args) -> String
   end
 
   class Response < Data

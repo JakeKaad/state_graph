@@ -1,3 +1,5 @@
+require "json"
+
 module StateGraph
   # Immutable representation of a tool invocation requested by an assistant message.
   ToolCall = Data.define(:id, :name, :arguments, :metadata)
@@ -39,8 +41,11 @@ module StateGraph
       id = id.to_s.strip
       raise ArgumentError, "ToolCall id must not be blank" if id.empty?
 
+      id = id.frozen? ? id : id.dup.freeze
       name = name.to_s.strip
       raise ArgumentError, "ToolCall name must not be blank" if name.empty?
+
+      name = name.frozen? ? name : name.dup.freeze
 
       raise ArgumentError, "ToolCall arguments must be a Hash (got #{arguments.class})" unless arguments.is_a?(Hash)
       raise ArgumentError, "ToolCall metadata must be a Hash (got #{metadata.class})" unless metadata.is_a?(Hash)
@@ -48,6 +53,36 @@ module StateGraph
       arguments = Collection.deep_freeze(arguments)
       metadata = Collection.deep_freeze(Collection.symbolize_keys(metadata))
       super
+    end
+
+    def self.from_h(hash, decoder: nil)
+      attrs = Collection.symbolize_keys(hash)
+      decode_fn = decoder || ->(value) { JsonCodec.decode(value) }
+      # @type var empty_args: Hash[untyped, untyped]
+      empty_args = {}
+      # @type var empty_meta: Hash[untyped, untyped]
+      empty_meta = {}
+      new(
+        id: attrs.fetch(:id),
+        name: attrs.fetch(:name),
+        arguments: decode_fn.call(attrs.fetch(:arguments, empty_args)),
+        metadata: decode_fn.call(attrs.fetch(:metadata, empty_meta))
+      )
+    end
+
+    def as_json(_options = nil, encoder: nil, **_kwargs)
+      encode_fn = encoder || ->(value) { JsonCodec.encode(value) }
+      {
+        "__sg_type__" => "ToolCall",
+        "id" => id,
+        "name" => name,
+        "arguments" => encode_fn.call(arguments),
+        "metadata" => encode_fn.call(metadata)
+      }
+    end
+
+    def to_json(*args)
+      args.empty? ? JSON.generate(as_json) : JSON.generate(as_json, args[0])
     end
   end
 

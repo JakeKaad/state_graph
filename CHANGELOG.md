@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Checkpointing & Time-Travel History (`SG-201`):** Added immutable `StateGraph::Checkpoint` DTO, `Checkpointers::Base` Template Method contract (with 4-method duck-type support), `Checkpointers::MemorySaver` (`Checkpointers::Memory` alias), lazy-loaded `Checkpointers::Postgres` (`pool:` incl. `ActiveRecord::Base.connection_pool`, `connection:`, `url:`, read-only `.schema_sql`, atomic advisory-lock head CAS, quoted identifiers, 63-byte index cap, `state::text` JSONB reads, `#close`), lazy-loaded `Checkpointers::Redis` (Cluster-safe hash tags, atomic Lua CAS scripts, optional `ttl:`, `#close`), and host-owned Rails generator `bin/rails generate state_graph:postgres`.
+- **Safe OO JSON Serialization:** Added ActiveSupport-compatible `#as_json(_options = nil, encoder: nil)`, `#to_json(*args)`, and `.from_h(hash, decoder: nil)` to `State`, `Message`, `ToolCall`, `Thinking`, and `Usage`, internal `JsonCodec` fallback, and allowlisted `Checkpointers::JsonSerializer` supporting custom `Data.define` structs and `#as_json`/`.from_h` classes.
+- **Runner Resume, Fork & History:** Extended `Runner` with optional `checkpointer:`, `#history(thread_id:, limit:)`, `thread_id:`/`checkpoint_id:` support on `#call`, optimistic head CAS, and `RunResult#thread_id`/`#checkpoint_id`.
+- **Checkpoint Error Taxonomy:** Added `CheckpointError`, `CheckpointNotFoundError`, and `CheckpointConflictError` preserving `#cause`, original backtrace, and completed-step `TraceTelemetry` / `Usage`.
+
+### Changed
+- **Runner Decomposition:** Extracted internal `# @api private` collaborators `ObserverDispatcher`, `StepExecutor`, and `CheckpointSession`, shrinking `Runner` to ~130 lines while keeping its public API backward-compatible.
+- **Error Module Organization:** Extracted `TraceTelemetry` to `lib/state_graph/trace_telemetry.rb` and organized error classes under `lib/state_graph/errors/{execution,adapter,validation,checkpoint}.rb` with `lib/state_graph/errors.rb` as the barrel file.
+- **Deep Immutability:** Extended `Collection.deep_freeze` to recurse into `Data.define` member values and froze normalized strings on `Message`, `Thinking`, `ToolCall`, and checkpoint IDs.
+
 ## [0.1.0] - 2026-12-22
 
 ### Added
