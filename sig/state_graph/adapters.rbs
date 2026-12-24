@@ -90,6 +90,8 @@ module StateGraph
       end
 
       class Tools < Adapters::Tools
+        BRIDGE_MUTEX: Mutex
+
         class ToolDefinitionBridge < Data
           attr_reader name: String
           attr_reader description: String?
@@ -112,11 +114,17 @@ module StateGraph
           def declared_parameters: () -> Hash[untyped, untyped]
           def provider_options: () -> Hash[untyped, untyped]
           def deferred?: () -> bool
+          def background?: () -> bool
+          def exclusive?: () -> bool
+          def requires_approval?: (?untyped _tool_call) -> bool
         end
 
         private
 
         def encode_tool_definitions: (Array[StateGraph::Tool] tools, tool_choice: (Symbol | String)?, target: untyped, request: Request) -> untyped
+        def build_bridged_tool: (StateGraph::Tool tool) -> untyped
+        def resolve_bridge_class: () -> untyped
+        def build_ruby_llm_bridge_class: (untyped base_tool) -> untyped
         def encode_tool_calls: (Array[StateGraph::ToolCall] tool_calls, target: untyped, request: Request) -> untyped
         def decode_tool_calls: (untyped raw_message, request: Request) -> Array[StateGraph::ToolCall]
         def format_outgoing_tool_calls: (Array[StateGraph::ToolCall] tool_calls) -> Hash[String, Hash[Symbol, untyped]]

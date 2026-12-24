@@ -327,4 +327,16 @@ RSpec.describe StateGraph::Adapters::RubyLLM do
     expect(pairs.all? { |sub, base| sub < base }).to be(true)
     expect(pairs.flat_map { |sub, _base| sub.public_instance_methods(false) }).to be_empty
   end
+
+  it "subclasses RubyLLM::Tool when loaded and exposes background? on the fallback bridge" do
+    require "ruby_llm"
+    tool = StateGraph::Tool.new(name: "weather", description: "Weather", parameters: { "type" => "object" })
+    request = StateGraph::Request.new(model: "claude-sonnet-4", messages: [ StateGraph::Message.user("hi") ], tools: [ tool ])
+    described_class.new(chat_factory: ->(_req) { chat }).complete(request)
+    bridged = chat.tools_config.first
+    fallback = described_class::Tools.const_get(:ToolDefinitionBridge).new(name: "t", description: "d", parameters_schema: nil)
+
+    expect(bridged).to be_a(::RubyLLM::Tool)
+    expect([ bridged.background?, bridged.deferred?, fallback.background? ]).to eq([ false, false, false ])
+  end
 end

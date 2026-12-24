@@ -4,6 +4,9 @@ module StateGraph
       # RubyLLM tool definition and call codec preserving provider_call_id, thought signatures,
       # and malformed argument diagnostics across multi-turn replays.
       class Tools < Adapters::Tools
+        BRIDGE_MUTEX = Mutex.new
+        private_constant :BRIDGE_MUTEX
+
         # Duck-typed tool definition matching RubyLLM::Chat#with_tools and protocol serializers.
         ToolDefinitionBridge = Data.define(:name, :description, :parameters_schema)
 
@@ -27,6 +30,18 @@ module StateGraph
           def deferred?
             false
           end
+
+          def background?
+            false
+          end
+
+          def exclusive?
+            false
+          end
+
+          def requires_approval?(_tool_call = nil)
+            false
+          end
         end
         private_constant :ToolDefinitionBridge
 
@@ -34,18 +49,50 @@ module StateGraph
 
         def encode_tool_definitions(tools, tool_choice:, target:, request:)
           if tools.any?
-            bridged = tools.map do |tool|
-              ToolDefinitionBridge.new(
-                name: tool.name,
-                description: tool.description,
-                parameters_schema: tool.parameters
-              )
-            end
+            bridged = tools.map { |tool| build_bridged_tool(tool) }
             target.with_tools(*bridged)
           end
 
           target.with_tool_options(choice: tool_choice) unless tool_choice.nil?
           target
+        end
+
+        def build_bridged_tool(tool)
+          klass = resolve_bridge_class
+          klass.new(
+            name: tool.name,
+            description: tool.description,
+            parameters_schema: tool.parameters
+          )
+        end
+
+        def resolve_bridge_class
+          return ToolDefinitionBridge unless Object.const_defined?(:RubyLLM)
+
+          # @type var ruby_llm: untyped
+          ruby_llm = Object.const_get(:RubyLLM)
+          return ToolDefinitionBridge unless ruby_llm.const_defined?(:Tool)
+
+          BRIDGE_MUTEX.synchronize do
+            cached = self.class.instance_variable_get(:@ruby_llm_bridge_class)
+            return cached unless cached.nil?
+
+            bridge_class = build_ruby_llm_bridge_class(ruby_llm.const_get(:Tool))
+            self.class.instance_variable_set(:@ruby_llm_bridge_class, bridge_class)
+            bridge_class
+          end
+        end
+
+        def build_ruby_llm_bridge_class(base_tool)
+          bridge_class = Class.new(base_tool)
+          bridge_class.attr_reader(:name, :description, :parameters_schema)
+          bridge_class.define_method(:initialize) do |name:, description:, parameters_schema:|
+            @name = name
+            @description = description
+            @parameters_schema = parameters_schema
+          end
+          bridge_class.define_method(:background?) { false } unless bridge_class.method_defined?(:background?)
+          bridge_class
         end
 
         def encode_tool_calls(tool_calls, target:, request:)
