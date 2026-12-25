@@ -1,0 +1,23 @@
+module StateGraph
+  type target = Symbol | String | Send
+  type resolved_target = target | Array[target]
+
+  class Send < Data
+    attr_reader node_name: Symbol | String
+    attr_reader state: untyped
+
+    def self.members: () -> Array[Symbol]
+    def self.new: (node_name: Symbol | String, state: untyped) -> instance
+                | (Symbol | String node_name, untyped state) -> instance
+    def self.[]: (Symbol | String node_name, untyped state) -> instance
+    def self.from_h: (Hash[untyped, untyped] hash, ?decoder: untyped) -> Send
+
+    def initialize: (node_name: Symbol | String, state: untyped) -> void
+    def as_json: (?untyped _options, ?encoder: untyped, **untyped _kwargs) -> Hash[String, untyped]
+    def to_json: (*untyped args) -> String
+
+    private
+
+    def validate_node_name!: (untyped value) -> (Symbol | String)
+  end
+end

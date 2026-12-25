@@ -1,0 +1,8 @@
+module StateGraph
+  module Frontier
+    def self.normalize: (untyped target) -> Array[target]
+    def self.merge: (Array[untyped] targets) -> Array[target]
+    def self.single_node?: (Array[target] frontier) -> bool
+    def self.node_name_for: (untyped entry) -> (Symbol | String)
+  end
+end

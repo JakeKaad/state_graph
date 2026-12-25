@@ -50,7 +50,8 @@ module StateGraph
           "Message" => StateGraph::Message,
           "ToolCall" => StateGraph::ToolCall,
           "Thinking" => StateGraph::Thinking,
-          "Usage" => StateGraph::Usage
+          "Usage" => StateGraph::Usage,
+          "Send" => StateGraph::Send
         }
       end
     end
