@@ -3,13 +3,14 @@ module StateGraph
   class Graph
     FINISH = StateGraph::FINISH
 
-    attr_reader :entry, :nodes, :edges, :max_steps
+    attr_reader :entry, :nodes, :edges, :max_steps, :reducer
 
-    def initialize(entry:, nodes:, edges: {}, max_steps: 20)
+    def initialize(entry:, nodes:, edges: {}, max_steps: 20, reducers: nil)
       @nodes = build_nodes(nodes)
       @entry = build_entry(entry, @nodes)
       @edges = build_edges(edges, @nodes)
       @max_steps = validate_max_steps!(max_steps)
+      @reducer = Reducer.coerce(reducers)
       freeze
     end
 

@@ -39,6 +39,10 @@ module StateGraph
       target.respond_to?(:call)
     end
 
+    def fan_out?
+      target.is_a?(Array)
+    end
+
     def validate_against!(nodes)
       raise ConfigurationError, "Edge source '#{source.inspect}' does not exist in nodes" unless nodes.key?(source)
       if conditional?
@@ -51,22 +55,39 @@ module StateGraph
         return
       end
 
+      if fan_out?
+        target.each do |dest|
+          next if nodes.key?(dest)
+
+          raise ConfigurationError, "Edge target '#{dest.inspect}' for '#{source.inspect}' does not exist in nodes"
+        end
+        return
+      end
+
       return if target == StateGraph::FINISH || nodes.key?(target)
 
       raise ConfigurationError, "Edge target '#{target.inspect}' for '#{source.inspect}' does not exist in nodes"
     end
 
     def resolve(state, nodes:, context: nil)
-      resolved = if conditional?
-        raw = Callable.call_with_optional_context(target, state, context)
-        resolve_declared_target(raw)
-      else
-        target
-      end
-      return StateGraph::FINISH if resolved == StateGraph::FINISH
-      return resolved if nodes.key?(resolved)
+      if fan_out?
+        target.each do |dest|
+          next if nodes.key?(dest)
 
-      raise ConfigurationError, "Edge from '#{source.inspect}' resolved to unknown target '#{resolved.inspect}'"
+          raise ConfigurationError, "Edge from '#{source.inspect}' resolved to unknown target '#{dest.inspect}'"
+        end
+        return target
+      end
+
+      if conditional?
+        raw = Callable.call_with_optional_context(target, state, context)
+        return resolve_conditional_output(raw, nodes)
+      end
+
+      return StateGraph::FINISH if target == StateGraph::FINISH
+      return target if nodes.key?(target)
+
+      raise ConfigurationError, "Edge from '#{source.inspect}' resolved to unknown target '#{target.inspect}'"
     end
 
     def ==(other)
@@ -102,8 +123,24 @@ module StateGraph
       return target if target == StateGraph::FINISH || target.respond_to?(:call)
       return target if target.is_a?(Symbol) && !target.to_s.strip.empty?
       return target.dup.freeze if target.is_a?(String) && !target.strip.empty?
+      return validate_fan_out_target!(target, edge_source) if target.is_a?(Array)
 
-      raise ConfigurationError, "Edge target for '#{edge_source.inspect}' must be a node key, FINISH, or #call"
+      raise ConfigurationError, "Edge target for '#{edge_source.inspect}' must be a node key, Array, FINISH, or #call"
+    end
+
+    def validate_fan_out_target!(target, edge_source)
+      if target.empty?
+        raise ConfigurationError, "Edge fan-out Array for '#{edge_source.inspect}' must be non-empty"
+      end
+
+      target.map do |entry|
+        resolved = validate_static_target!(entry, edge_source)
+        if resolved == StateGraph::FINISH
+          raise ConfigurationError, "Edge fan-out Array for '#{edge_source.inspect}' cannot contain FINISH"
+        end
+
+        resolved
+      end.uniq.freeze
     end
 
     def validate_targets!(targets, edge_source)
@@ -173,6 +210,49 @@ module StateGraph
         validated_targets.each_value { |dest| allowed[dest] = true }
       end
       allowed.freeze
+    end
+
+    def resolve_conditional_output(raw, nodes)
+      return validate_send!(raw, nodes) if raw.is_a?(Send)
+      return resolve_fan_out_output(raw, nodes) if raw.is_a?(Array)
+
+      resolved = resolve_declared_target(raw)
+      return StateGraph::FINISH if resolved == StateGraph::FINISH
+      return resolved if nodes.key?(resolved)
+
+      raise ConfigurationError, "Edge from '#{source.inspect}' resolved to unknown target '#{resolved.inspect}'"
+    end
+
+    def resolve_fan_out_output(raw, nodes)
+      raise ConfigurationError, "Edge from '#{source.inspect}' returned an empty fan-out Array" if raw.empty?
+
+      raw.map do |entry|
+        if entry.is_a?(Send)
+          validate_send!(entry, nodes)
+        else
+          resolved = resolve_declared_target(entry)
+          if resolved == StateGraph::FINISH
+            raise ConfigurationError, "Edge from '#{source.inspect}': FINISH cannot appear inside a fan-out Array"
+          end
+          unless nodes.key?(resolved)
+            raise ConfigurationError, "Edge from '#{source.inspect}' resolved to unknown target '#{resolved.inspect}'"
+          end
+
+          resolved
+        end
+      end.freeze
+    end
+
+    def validate_send!(send_directive, nodes)
+      dest = send_directive.node_name
+      unless nodes.key?(dest)
+        raise ConfigurationError, "Edge from '#{source.inspect}' sent to unknown target '#{dest.inspect}'"
+      end
+      if !targets.nil? && !allowed_targets.key?(dest)
+        raise ConfigurationError, "Edge from '#{source.inspect}' sent to undeclared target '#{dest.inspect}'"
+      end
+
+      send_directive
     end
 
     def resolve_declared_target(raw)

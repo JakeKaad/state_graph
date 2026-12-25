@@ -106,9 +106,12 @@ RSpec.describe StateGraph::Reducer do
     expect(called).to be(false)
   end
 
-  it "rejects non-callable on_conflict and invalid options on initialization" do
-    expect { described_class.new({}, on_conflict: :invalid) }
-      .to raise_error(StateGraph::ConfigurationError, /on_conflict/)
+  it "rejects non-callable on_conflict and invalid options at Graph.new" do
+    noop = ->(state) { state }
+
+    expect do
+      StateGraph::Graph.new(entry: :a, nodes: { a: noop }, reducers: described_class.new({}, on_conflict: :invalid))
+    end.to raise_error(StateGraph::ConfigurationError, /on_conflict/)
 
     expect { described_class.new({ a: described_class::APPEND }, merge: ->(b, _o) { b }) }
       .to raise_error(StateGraph::ConfigurationError, /Cannot combine/)
