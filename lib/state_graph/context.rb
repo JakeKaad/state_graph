@@ -17,14 +17,20 @@ module StateGraph
       resume_value: nil,
       interrupt_payload: nil,
       resumed: false,
-      interrupt_frame: nil
+      interrupt_frame: nil,
+      stream_writer: nil
     )
+      if !stream_writer.nil? && !stream_writer.respond_to?(:call)
+        raise ConfigurationError, "stream_writer must respond to #call or be nil"
+      end
+
       metadata = Collection.deep_freeze(metadata)
       trace = trace.dup.freeze
       resume_value = Collection.deep_freeze(resume_value)
       interrupt_payload = Collection.deep_freeze(interrupt_payload)
       resumed = !!resumed
       @interrupt_frame = Collection.deep_freeze(interrupt_frame)
+      @stream_writer = stream_writer
       # Data.define's generated superclass accepts the 7 member keywords; RBS models Data without them.
       # steep:ignore:start
       super(
@@ -41,6 +47,15 @@ module StateGraph
 
     def resumed?
       resumed
+    end
+
+    def streaming?
+      !stream_writer.nil?
+    end
+
+    def emit_token(chunk)
+      stream_writer&.call(Collection.deep_freeze(chunk))
+      nil
     end
 
     def with(interrupt_frame: UNSET, **kwargs)
@@ -68,8 +83,13 @@ module StateGraph
         resume_value: attrs[:resume_value],
         interrupt_payload: attrs[:interrupt_payload],
         resumed: attrs[:resumed],
-        interrupt_frame: resolved_frame
+        interrupt_frame: resolved_frame,
+        stream_writer: @stream_writer
       )
     end
+
+    private
+
+    attr_reader :stream_writer
   end
 end

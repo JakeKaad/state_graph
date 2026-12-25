@@ -5,4 +5,26 @@ module StateGraph
     def self.single_node?: (Array[target] frontier) -> bool
     def self.node_name_for: (untyped entry) -> (Symbol | String)
   end
+
+  class EventEmitter
+    NULL: EventEmitter
+
+    def self.for: (untyped sink) -> EventEmitter
+
+    def initialize: (?untyped sink) -> void
+    def enabled?: () -> bool
+    def emit: (
+      Symbol type,
+      ?step_number: Integer?,
+      ?node_name: (Symbol | String)?,
+      ?state: untyped,
+      ?trace_step: TraceStep?,
+      ?data: Hash[Symbol | String, untyped]
+    ) -> void
+    def token_writer: (step_number: Integer, node_name: Symbol | String, ?branch_index: Integer?) -> untyped
+
+    private
+
+    attr_reader sink: untyped
+  end
 end

@@ -21,6 +21,50 @@ module StateGraph
     def validate_node_name!: (untyped value) -> (Symbol | String)
   end
 
+  class StreamEvent < Data
+    TYPES: Array[Symbol]
+
+    attr_reader type: Symbol
+    attr_reader step_number: Integer?
+    attr_reader node_name: (Symbol | String)?
+    attr_reader state: untyped
+    attr_reader trace_step: TraceStep?
+    attr_reader data: Hash[Symbol | String, untyped]
+    attr_reader timestamp: Time
+
+    def self.members: () -> Array[Symbol]
+
+    def self.new: (
+      type: Symbol,
+      ?step_number: Integer?,
+      ?node_name: (Symbol | String)?,
+      ?state: untyped,
+      ?trace_step: TraceStep?,
+      ?data: Hash[Symbol | String, untyped],
+      ?timestamp: Time
+    ) -> instance
+
+    def initialize: (
+      type: Symbol,
+      ?step_number: Integer?,
+      ?node_name: (Symbol | String)?,
+      ?state: untyped,
+      ?trace_step: TraceStep?,
+      ?data: Hash[Symbol | String, untyped],
+      ?timestamp: Time
+    ) -> void
+
+    def token?: () -> bool
+    def step_update?: () -> bool
+    def fan_in?: () -> bool
+    def interrupt?: () -> bool
+    def error?: () -> bool
+    def run_complete?: () -> bool
+    def chunk: () -> untyped
+    def result: () -> untyped
+    def error: () -> untyped
+  end
+
   class Reducer
     class Write < Data
       attr_reader branch_index: Integer
