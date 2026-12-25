@@ -1,92 +1,44 @@
 # StateGraph
 
-Pure-Ruby, zero-DSL state graph execution engine for structured LLM and deterministic workflows.
+[![Gem Version](https://img.shields.io/gem/v/state_graph)](https://rubygems.org/gems/state_graph) [![CI](https://github.com/JakeKaad/state_graph/actions/workflows/ci.yml/badge.svg)](https://github.com/JakeKaad/state_graph/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Build explicit, immutable, testable AI workflows in idiomatic Ruby—no metaclass DSLs, no framework coupling, no mandatory runtime dependencies, and full RBS type signatures shipped right inside the gem.
+A pure-Ruby state graph engine for AI agents and multi-step workflows. Build explicit, immutable, testable workflows in plain Ruby with zero mandatory runtime dependencies, no metaclass DSLs, and full RBS type signatures included.
 
-## Table of Contents
+## Quick Example
 
-- [Design Goals](#design-goals)
-- [Requirements & Installation](#requirements--installation)
-- [Building a Graph](#building-a-graph)
-- [Conditional Target Maps & Mermaid Export](#conditional-target-maps--mermaid-export)
-- [Structured Outputs & Reflection Retries](#structured-outputs--reflection-retries)
-- [Runnable Example: Cyclic Draft / Critic / Revise Workflow](#runnable-example-cyclic-draft--critic--revise-workflow)
-- [Runnable Example: ReAct Tool-Calling Loop & Reasoning Signatures](#runnable-example-react-tool-calling-loop--reasoning-signatures)
-- [Adapters](#adapters)
-- [Checkpointing & Time-Travel History](#checkpointing--time-travel-history)
-- [Human-in-the-Loop Interrupts & Resume](#human-in-the-loop-interrupts--resume)
-- [Streaming & Parallel Fan-Out](#streaming--parallel-fan-out)
-- [Hooks, Observers & Error Telemetry](#hooks-observers--error-telemetry)
-- [RBS / Steep Type Checking](#rbs--steep-type-checking)
-- [Development](#development)
-- [License](#license)
-
-## Design Goals
-
-- **Zero forced DSL:** State can be any immutable value object (`Data.define`), nodes are plain `#call(state)` or `#call(state, context:)` callables, and routers are static keys or `#call(state)` callables.
-- **Schema validation with reflection retries:** `StateGraph::StructuredNode` pairs any JSON Schema `Hash` with a consumer parser callable and feeds validation errors back to the model up to `max_retries`.
-- **Cyclic workflows & ReAct loops:** First-class `targets:` maps, `StateGraph::State`, `Agent`, `Tool`, `ToolNode`, `ToolsCondition`, and `Thinking` signature preservation across turns.
-- **Durable checkpointing & human-in-the-loop interrupts:** Pluggable `MemorySaver`, `Postgres`, and `Redis` checkpointers with time-travel history plus native `StateGraph.interrupt(payload)` and `Runner#resume(thread_id:, input:)`.
-- **Simple, uniform adapter contract:** Subclass `StateGraph::Adapters::Base` and implement three focused hooks (`prepare_call`, `perform_call`, `normalize_response`)—or pass any duck-typed object responding to `#complete(Request) -> Response`.
-- **Zero framework lock-in:** Pure Ruby with zero runtime dependencies; `ruby_llm` (`~> 2.0`), `pg`, and `redis` are optional and loaded lazily only when invoked.
-
-## Requirements & Installation
-
-- **Ruby:** `>= 3.3.0` (tested on Ruby `3.3`, `3.4`, and `4.0`)
-
-Add `state_graph` to your `Gemfile`:
-
-```ruby
-gem "state_graph", "~> 0.2"
-
-# Optional: only needed if using StateGraph::Adapters::RubyLLM
-gem "ruby_llm", "~> 2.0", require: false
-```
-
-Or install directly:
-
-```bash
-gem install state_graph
-```
-
-## Building a Graph
-
-Here is a simple "Write a tweet" workflow (`write` → `add_hashtags` if no `#` yet → `publish` → `StateGraph::FINISH`) shown in both styles.
-
-### Using Plain Hashes & Symbols (Shorthand)
+State is any immutable object (`Data.define`), nodes are plain `#call` callables, and edges are symbols or lambdas:
 
 ```ruby
 require "state_graph"
 
 Tweet = Data.define(:topic, :text, :published)
 
-write = ->(tweet) { tweet.with(text: "Just shipped #{tweet.topic}!") }
-add_hashtags = ->(tweet) { tweet.with(text: "#{tweet.text} #ruby") }
-publish = ->(tweet) { tweet.with(published: true) }
-
 graph = StateGraph::Graph.new(
   entry: :write,
   nodes: {
-    write: write,
-    add_hashtags: add_hashtags,
-    publish: publish
+    write: ->(t) { t.with(text: "Just shipped #{t.topic}!") },
+    add_hashtags: ->(t) { t.with(text: "#{t.text} #ruby") },
+    publish: ->(t) { t.with(published: true) }
   },
   edges: {
-    write: ->(tweet) { tweet.text.include?("#") ? :publish : :add_hashtags },
+    write: ->(t) { t.text.include?("#") ? :publish : :add_hashtags },
     add_hashtags: :publish,
     publish: StateGraph::FINISH
   }
 )
 
-result = StateGraph::Runner.new(graph: graph).call(Tweet.new(topic: "StateGraph", text: "", published: false))
+result = StateGraph::Runner.new(graph: graph).call(
+  Tweet.new(topic: "StateGraph", text: "", published: false)
+)
+
 result.state.text      # => "Just shipped StateGraph! #ruby"
 result.state.published # => true
 ```
 
-`Graph.new` automatically coerces and validates `:entry`, `:nodes`, and `:edges` into `StateGraph::Entry`, `StateGraph::Node`, and `StateGraph::Edge` objects.
+`Graph.new` coerces and validates `:entry`, `:nodes`, and `:edges` into self-validating POROs automatically.
 
-### Using Explicit POROs (`Entry`, `Node`, `Edge`)
+<details>
+<summary>Explicit PORO style (<code>Entry</code>, <code>Node</code>, <code>Edge</code>)</summary>
 
 ```ruby
 require "state_graph"
@@ -114,6 +66,41 @@ result.state.published # => true
 
 Each PORO validates itself on construction (`StateGraph::ConfigurationError` on invalid names, handlers, or targets) before `Graph` checks connections between them.
 
+</details>
+
+## Why StateGraph?
+
+- **Zero forced DSL:** Plain Ruby `#call` callables and immutable `Data.define` state objects.
+- **Built for LLM & ReAct loops:** First-class cyclic routing, tool execution, and reasoning signature preservation across Claude, GPT, and Gemini.
+- **Schema validation with reflection retries:** Automatically feeds JSON Schema validation errors back to the model up to `max_retries`.
+- **Durable checkpoints & human-in-the-loop:** Pluggable `MemorySaver`, `Postgres`, and `Redis` checkpointers with time-travel history plus native `interrupt` / `resume`.
+- **Streaming & parallel fan-out:** Lazy `Enumerator` token and step streaming, parallel `Send` branches, and configurable `Reducer` conflict policies.
+- **Zero framework lock-in & offline testing:** Zero runtime dependencies with lazy optional `ruby_llm`, `pg`, and `redis`, plus built-in offline `Adapters::Scripted`.
+
+## Installation
+
+Requires Ruby `>= 3.3.0` (tested on Ruby `3.3`, `3.4`, and `4.0`).
+
+```ruby
+# Gemfile
+gem "state_graph", "~> 0.2"
+
+# Optional: live LLM provider calls via StateGraph::Adapters::RubyLLM
+gem "ruby_llm", "~> 2.0", require: false
+
+# Optional: durable PostgreSQL or Redis checkpointing
+gem "pg", "~> 1.1", require: false
+gem "redis", "~> 5.0", require: false
+```
+
+Or install directly:
+
+```bash
+gem install state_graph
+```
+
+Jump to: [Routing & Mermaid](#conditional-target-maps--mermaid-export) · [Structured Outputs](#structured-outputs--reflection-retries) · [ReAct & Tools](#runnable-example-react-tool-calling-loop--reasoning-signatures) · [Checkpointing](#checkpointing--time-travel-history) · [Human-in-the-Loop](#human-in-the-loop-interrupts--resume) · [Streaming & Fan-Out](#streaming--parallel-fan-out) · [Adapters](#adapters) · [Telemetry & Errors](#hooks-observers--error-telemetry) · [Examples](examples/)
+
 ## Conditional Target Maps & Mermaid Export
 
 Conditional edges accept an optional `targets:` declaration (either an `Array` of allowed destination nodes or a strict `Hash` `path_map` mapping branch keys to destination nodes). `Graph.new` validates declared targets up front, `Edge#resolve` rejects undeclared runtime return values, and `graph.to_mermaid` renders the topology:
@@ -135,6 +122,22 @@ graph = StateGraph::Graph.new(
 puts graph.to_mermaid(direction: "TD")
 ```
 
+Output rendered natively by GitHub:
+
+```mermaid
+flowchart TD
+  __start__(["START"])
+  draft["draft"]
+  review["review"]
+  publish["publish"]
+  __finish__(["FINISH"])
+  __start__ --> draft
+  draft --> review
+  review -.->|"approved"| publish
+  review -.->|"revise"| draft
+  publish --> __finish__
+```
+
 With a `Hash` `targets:`, routers must return a declared branch key (`:approved` or `:revise`); with an `Array` `targets:`, routers must return a declared destination node (or `StateGraph::FINISH` if listed).
 
 ## Structured Outputs & Reflection Retries
@@ -149,10 +152,9 @@ With a `Hash` `targets:`, routers must return a declared branch key (`:approved`
 
 ## Runnable Example: Cyclic Draft / Critic / Revise Workflow
 
-Copy and run this self-contained script (`bundle exec ruby draft_critic.rb`; plain `ruby draft_critic.rb` works when installed globally). It uses `Adapters::Scripted` so it runs completely offline—demonstrating schema-validation reflection retry, a critic-driven revision cycle, `to_mermaid`, `around_step`, `observers`, and aggregated `Usage` telemetry:
+See [`examples/draft_critic.md`](examples/draft_critic.md) ([script](examples/draft_critic.rb)) for the full walkthrough, Mermaid diagram, and standalone script with per-response `Usage` token telemetry, `around_step`, and `observers`. This compact version uses `Adapters::Scripted`'s `String` / `Hash` shorthand so it runs completely offline:
 
 ```ruby
-require "json"
 require "state_graph"
 
 Draft = Data.define(:subject, :body)
@@ -187,39 +189,14 @@ critique_schema = StateGraph::Schema.new(
   parser: ->(data) { Critique.new(approved: data.fetch(:approved), feedback: data.fetch(:feedback)) }
 )
 
-# Offline scripted adapter:
-# 1) invalid JSON (triggers StructuredNode reflection retry)
-# 2) initial draft containing a placeholder
-# 3) critic rejects the draft
-# 4) revised draft removes the placeholder
-# 5) critic approves the revised draft
+# 1) invalid JSON (triggers reflection retry) -> 2) draft -> 3) reject -> 4) revised draft -> 5) approve
 adapter = StateGraph::Adapters::Scripted.new(
   responses: [
-    StateGraph::Response.new(
-      content: "not valid json",
-      model: "draft-model",
-      usage: StateGraph::Usage.new(input_tokens: 40, output_tokens: 10)
-    ),
-    StateGraph::Response.new(
-      content: JSON.generate(subject: "Hello", body: "Hi [Name], wanted to follow up."),
-      model: "draft-model",
-      usage: StateGraph::Usage.new(input_tokens: 80, output_tokens: 20)
-    ),
-    StateGraph::Response.new(
-      content: JSON.generate(approved: false, feedback: "Remove the [Name] placeholder."),
-      model: "critic-model",
-      usage: StateGraph::Usage.new(input_tokens: 60, output_tokens: 15)
-    ),
-    StateGraph::Response.new(
-      content: JSON.generate(subject: "Quick follow-up", body: "Wanted to share our latest update."),
-      model: "draft-model",
-      usage: StateGraph::Usage.new(input_tokens: 90, output_tokens: 22)
-    ),
-    StateGraph::Response.new(
-      content: JSON.generate(approved: true, feedback: "Clear and ready to send."),
-      model: "critic-model",
-      usage: StateGraph::Usage.new(input_tokens: 65, output_tokens: 12)
-    )
+    "not valid json",
+    { subject: "Hello", body: "Hi [Name], wanted to follow up." },
+    { approved: false, feedback: "Remove the [Name] placeholder." },
+    { subject: "Quick follow-up", body: "Wanted to share our latest update." },
+    { approved: true, feedback: "Clear and ready to send." }
   ]
 )
 
@@ -268,24 +245,18 @@ graph = StateGraph::Graph.new(
   max_steps: 10
 )
 
-trace_log = []
-span_hook = ->(context, _state, &step) { step.call }
-observer = ->(trace_step) { trace_log << "#{trace_step.step_number}:#{trace_step.node_name}->#{trace_step.next_node}" }
-
-initial_state = WorkflowState.new(topic: "v0.1.0 launch", draft: nil, critique: nil, revisions: 0, max_revisions: 2)
-result = StateGraph::Runner.new(graph: graph, around_step: span_hook, observers: observer).call(initial_state)
+initial_state = WorkflowState.new(topic: "v0.2.0 launch", draft: nil, critique: nil, revisions: 0, max_revisions: 2)
+result = StateGraph::Runner.new(graph: graph).call(initial_state)
 
 puts graph.to_mermaid(direction: "TD")
-puts "Completed: #{result.completed?}"                       # => true
-puts "Revisions: #{result.state.revisions}"                  # => 2
-puts "Final body: #{result.state.draft.body}"                # => "Wanted to share our latest update."
-puts "Total tokens: #{result.total_usage.total_tokens}"      # => 414
-puts "Trace: #{trace_log.join(', ')}"                        # => "1:draft->critique, 2:critique->draft, 3:draft->critique, 4:critique->__finish__"
+puts "Completed: #{result.completed?}"        # => true
+puts "Revisions: #{result.state.revisions}"   # => 2
+puts "Final body: #{result.state.draft.body}" # => "Wanted to share our latest update."
 ```
 
 ## Runnable Example: ReAct Tool-Calling Loop & Reasoning Signatures
 
-Use `StateGraph::State`, `StateGraph::Agent`, `StateGraph::Tool`, `StateGraph::ToolNode`, and `StateGraph::ToolsCondition` to build cyclic ReAct agents while preserving provider reasoning signatures (`Claude`, `GPT`, and `Gemini`) across turns. Copy and run (`bundle exec ruby react_agent.rb`; plain `ruby react_agent.rb` works when installed globally)—and swap `adapter` to `StateGraph::Adapters::RubyLLM.new` to run live:
+Use `StateGraph::State`, `StateGraph::Agent`, `StateGraph::Tool`, `StateGraph::ToolNode`, and `StateGraph::ToolsCondition` to build cyclic ReAct agents while preserving provider reasoning signatures (`Claude`, `GPT`, and `Gemini`) across turns. See [`examples/react_agent.md`](examples/react_agent.md) ([script](examples/react_agent.rb)) for the walkthrough, Mermaid diagram, and standalone script with token telemetry, or swap `adapter` to `StateGraph::Adapters::RubyLLM.new` to run live:
 
 ```ruby
 require "state_graph"
@@ -303,27 +274,16 @@ weather_tool = StateGraph::Tool.new(
 # Swap this for StateGraph::Adapters::RubyLLM.new to call a live provider via ruby_llm ~> 2.0.
 adapter = StateGraph::Adapters::Scripted.new(
   responses: [
-    StateGraph::Response.new(
-      content: "",
-      model: "claude-sonnet-4",
-      provider: "anthropic",
-      finish_reason: :tool_calls,
+    StateGraph::Message.assistant(
       tool_calls: [ StateGraph::ToolCall.new(id: "call_1", name: "get_weather", arguments: { "city" => "Tokyo" }) ],
       thinking: StateGraph::Thinking.new(
         text: "I should look up Tokyo's current weather.",
         signature: "opaque-provider-signature",
         provider: "anthropic",
         model: "claude-sonnet-4"
-      ),
-      usage: StateGraph::Usage.new(input_tokens: 50, output_tokens: 20)
+      )
     ),
-    StateGraph::Response.new(
-      content: "It is currently 22°C and sunny in Tokyo.",
-      model: "claude-sonnet-4",
-      provider: "anthropic",
-      finish_reason: :stop,
-      usage: StateGraph::Usage.new(input_tokens: 85, output_tokens: 12)
-    )
+    "It is currently 22°C and sunny in Tokyo."
   ]
 )
 
@@ -346,10 +306,9 @@ graph = StateGraph::Graph.new(
 initial_state = StateGraph::State.new(messages: [ StateGraph::Message.user("Weather in Tokyo?") ])
 result = StateGraph::Runner.new(graph: graph).call(initial_state)
 
-puts result.state.last_message.content    # => "It is currently 22°C and sunny in Tokyo."
-puts result.thinking.first.provider       # => "anthropic"
-puts result.thinking.first.inspect        # signature is automatically [REDACTED]
-puts result.total_usage.total_tokens      # => 167
+puts result.state.last_message.content # => "It is currently 22°C and sunny in Tokyo."
+puts result.thinking.first.provider    # => "anthropic"
+puts result.thinking.first.inspect     # signature is automatically [REDACTED]
 ```
 
 `ToolNode` executes requested calls in provider order, serializes `Hash`/`Array` results to JSON, and returns structured JSON error `:tool` messages instead of crashing when `handle_tool_errors: true` (the default; also accepts `false`, a `StandardError` subclass, or an `Array` of subclasses). `StateGraph::Agent` automatically carries both `tool_calls` and `thinking` into the next turn and records `usage` and `thinking` telemetry.
@@ -378,6 +337,8 @@ Pass `context:` (a `RubyLLM::Context`) or `chat_factory:` (a `#call(request)` bu
 Thread-safe in-memory adapter accepting `Response`, `Message`, `ToolCall`, `Array<ToolCall>`, `Hash`, `String`, `Exception`, or `#call(request)` procs. Inspect captured requests with `adapter.requests`.
 
 ### Writing a Custom Adapter
+
+See [`examples/custom_adapter.md`](examples/custom_adapter.md) ([script](examples/custom_adapter.rb)) for the walkthrough, Mermaid diagram, and runnable `StdoutAdapter` wired into a `StructuredNode` workflow that logs prompts directly to `$stdout`.
 
 ```ruby
 class MyCustomAdapter < StateGraph::Adapters::Base
@@ -413,7 +374,8 @@ end
 
 `Adapters::Base` handles monotonic timing and `AdapterError` wrapping automatically. If you prefer a single-method duck type without inheritance, any object implementing `complete(request) -> StateGraph::Response` works identically.
 
-#### Optional Capability Subclasses (Null Object Pattern)
+<details>
+<summary>Advanced: Optional capability codec subclasses (<code>Thinking</code>, <code>Tools</code>, <code>Usage</code>, <code>Errors</code>)</summary>
 
 Adapters inheriting from `StateGraph::Adapters::Base` can opt into standardized capability codecs by defining nested subclasses of:
 
@@ -424,9 +386,13 @@ Adapters inheriting from `StateGraph::Adapters::Base` can opt into standardized 
 
 Each base class standardizes initialization (`initialize(adapter:)`) and output coercion while keeping provider logic inside `private` hooks. When omitted, `Base` automatically supplies the base class Null Object (`thinking_adapter`, `tools_adapter`, `usage_adapter`, `errors_adapter`). Subclasses inherit parent codecs and may override any single capability selectively.
 
+</details>
+
 ## Checkpointing & Time-Travel History
 
-Pass any `StateGraph::Checkpointers::Base` subclass (or 4-method duck type implementing `#save(checkpoint, expected_parent_id: ...)`, `#latest(thread_id:)`, `#fetch(thread_id:, checkpoint_id:)`, and `#history(thread_id:, limit: nil)`) to `Runner.new(graph:, checkpointer:)` to persist immutable, `parent_id`-linked `StateGraph::Checkpoint` snapshots (`thread_id`, `checkpoint_id`, `parent_id`, `node_name`, `next_node`, `state`, `metadata`, `created_at`, `#finished?`, `#interrupted?`, `#interrupt_payload`):
+See [`examples/checkpointing.md`](examples/checkpointing.md) ([script](examples/checkpointing.rb)) for the walkthrough, Mermaid diagram, and standalone example demonstrating mid-flight crash recovery, history inspection, and time-travel forking.
+
+Pass any `StateGraph::Checkpointers::Base` subclass (or 4-method duck type implementing `#save`, `#latest`, `#fetch`, and `#history`) to `Runner.new(graph:, checkpointer:)` to persist immutable, `parent_id`-linked `StateGraph::Checkpoint` snapshots:
 
 ```ruby
 require "state_graph"
@@ -458,15 +424,80 @@ forked = runner.call(Counter.new(count: 5), thread_id: "flow-42", checkpoint_id:
 puts forked.state.count             # => 50
 ```
 
-- **Resume safety & optimistic concurrency:** On a failed/mid-flight (non-interrupted) thread, omitting `initial_state` resumes from `latest.next_node`, whereas passing `initial_state` without `checkpoint_id:` raises `ConfigurationError`. Interrupted threads require `Runner#resume` and raise `CheckpointError` on `Runner#call` unless forking with both `checkpoint_id:` and `initial_state`. On a finished thread, omitting `initial_state` returns an idempotent completed `RunResult` (`trace: []`), while passing `initial_state` starts a new turn chained to `latest.checkpoint_id`. Linear writes enforce atomic head compare-and-swap (enabled automatically when `#save` / `#write_checkpoint` accepts `expected_parent_id:`) and raise `CheckpointConflictError` if another worker advances the thread concurrently.
-- **`Checkpointers::MemorySaver` (`Memory`):** Thread-safe (`Mutex`) in-memory store for unit tests, local dev, and single-process scripts (not shared across pods/processes).
-- **`Checkpointers::Postgres`:** Durable multi-pod Kubernetes backend backed by `JSONB` + `BIGSERIAL` ordering and transactional two-statement advisory-lock head CAS. Accepts `pool:` (including `ActiveRecord::Base.connection_pool` or `connection_pool`), `connection:`, or `url:` (lazy `require "pg"`), plus optional `table_name:` (default `"state_graph_checkpoints"`) and `serializer:`. Host apps own migrations—run `bin/rails generate state_graph:postgres` (supports `--table-name`) in Rails or use `Checkpointers::Postgres.schema_sql(table_name:)` elsewhere (no runtime DDL is ever executed). Call `#close` when finished with unpooled `url:` connections (borrowed `connection:` objects are never closed).
-- **`Checkpointers::Redis`:** Fast multi-pod backend using Cluster-safe percent-encoded `{thread_id}` hash tags, atomic Lua scripts, and optional `ttl:` (positive `Integer` seconds; call `.to_i` on `ActiveSupport::Duration`), `key_prefix:` (default `"state_graph:checkpoints"`), and `serializer:`. Accepts `pool:`, `client:`, or `url:` (lazy `require "redis"`); call `#close` for unpooled `url:` clients. **Operational note:** configure Redis with `maxmemory-policy noeviction` for durable checkpoint retention so `:order` and `:items` keys cannot be evicted independently.
-- **OO JSON Serialization:** `State`, `Prompt`, `Message`, `ToolCall`, `Thinking`, and `Usage` work out of the box and implement ActiveSupport-compatible `#as_json(options = nil, encoder: nil, **kwargs)`, `#to_json(*args)`, and `.from_h(hash, decoder: nil)`. `Checkpointers::JsonSerializer` dispatches safely against an explicit allowlist (zero `Marshal.load` or dynamic `const_get`); when persisting custom `Data.define` structs or `#as_json`/`.from_h` classes to `Postgres` or `Redis`, pass `serializer: StateGraph::Checkpointers::JsonSerializer.new(types: [ ReviewState ])`.
+### PostgreSQL Setup (`StateGraph::Checkpointers::Postgres`)
+
+Backed by `JSONB` + `BIGSERIAL` ordering and transactional two-statement advisory-lock head CAS. `pg` is loaded lazily only when instantiated with `url:`. Host apps own migrations—no runtime DDL is ever executed.
+
+**Rails:**
+
+```bash
+bundle add pg
+bin/rails generate state_graph:postgres # optional: --table-name custom_checkpoints
+bin/rails db:migrate
+```
+
+```ruby
+checkpointer = StateGraph::Checkpointers::Postgres.new(
+  pool: ActiveRecord::Base.connection_pool,
+  serializer: StateGraph::Checkpointers::JsonSerializer.new(types: [ Counter ])
+)
+```
+
+**Standalone Ruby:**
+
+```bash
+bundle add pg
+# Optional for multi-threaded apps: bundle add connection_pool
+```
+
+```ruby
+require "pg"
+require "state_graph"
+
+# Run once during setup/migrations (never called automatically at runtime)
+conn = PG.connect(ENV.fetch("DATABASE_URL"))
+conn.exec(StateGraph::Checkpointers::Postgres.schema_sql(table_name: "state_graph_checkpoints"))
+conn.close
+
+# Accepts pool:, connection:, or url: (call #close when done with unpooled url: connections)
+checkpointer = StateGraph::Checkpointers::Postgres.new(
+  url: ENV.fetch("DATABASE_URL"),
+  serializer: StateGraph::Checkpointers::JsonSerializer.new(types: [ Counter ])
+)
+```
+
+### Redis Setup (`StateGraph::Checkpointers::Redis`)
+
+Uses Cluster-safe percent-encoded `{thread_id}` hash tags and atomic Lua scripts. `redis` is loaded lazily only when instantiated with `url:`.
+
+```bash
+bundle add redis
+# Optional for multi-threaded workers: bundle add connection_pool
+```
+
+```ruby
+checkpointer = StateGraph::Checkpointers::Redis.new(
+  url: ENV.fetch("REDIS_URL", "redis://localhost:6379/0"), # or pool: / client:
+  ttl: 86_400,                                             # optional positive Integer seconds (use .to_i on ActiveSupport::Duration)
+  key_prefix: "state_graph:checkpoints",
+  serializer: StateGraph::Checkpointers::JsonSerializer.new(types: [ Counter ])
+)
+```
+
+> **Operational note:** Configure Redis with `maxmemory-policy noeviction` for durable checkpoint retention so `:order` and `:items` keys cannot be evicted independently. Call `#close` when finished with unpooled `url:` clients.
+
+### Checkpointing Semantics
+
+- **MemorySaver (`Memory`):** Thread-safe (`Mutex`) in-memory store for tests, local dev, and single-process scripts (not shared across processes/pods).
+- **Resume safety:** Omitting `initial_state` on a failed/mid-flight thread resumes from `latest.next_node`; passing `initial_state` without `checkpoint_id:` raises `ConfigurationError`. Interrupted threads require `Runner#resume` (unless forking with both `checkpoint_id:` and `initial_state`). Omitting `initial_state` on a finished thread returns an idempotent `RunResult` (`trace: []`); passing `initial_state` starts a new turn chained to `latest.checkpoint_id`.
+- **Optimistic concurrency:** Linear writes enforce atomic head compare-and-swap (enabled when `#save` / `#write_checkpoint` accepts `expected_parent_id:`) and raise `CheckpointConflictError` on concurrent advances.
+- **OO JSON serialization:** `State`, `Prompt`, `Message`, `ToolCall`, `Thinking`, and `Usage` implement ActiveSupport-compatible `#as_json` / `#to_json` / `.from_h`. `Checkpointers::JsonSerializer` uses an explicit allowlist (zero `Marshal.load` or dynamic `const_get`); register custom `Data.define` or `#as_json`/`.from_h` classes via `types: [ YourState ]`.
 
 ## Human-in-the-Loop Interrupts & Resume
 
-Call `StateGraph.interrupt(payload)` inside any node (or inside a `ToolNode` tool) to pause execution before a side effect runs. When a checkpointer and `thread_id:` are active, `Runner` persists an interrupted checkpoint (without marking the step `:failed`), notifies observers with a `TraceStep(status: :interrupted)`, and returns a `RunResult` with `interrupted? == true`, `interrupt_payload`, and `checkpoint_id`.
+See [`examples/human_in_the_loop.md`](examples/human_in_the_loop.md) ([script](examples/human_in_the_loop.rb)) for the walkthrough, Mermaid diagram, and standalone refund-approval workflow with conditional routing.
+
+Call `StateGraph.interrupt(payload)` inside any node (or inside a `ToolNode` tool) to pause execution before a side effect runs. With a checkpointer and `thread_id:`, `Runner` persists an interrupted checkpoint, emits `TraceStep(status: :interrupted)`, and returns a `RunResult` with `interrupted? == true`, `interrupt_payload`, and `checkpoint_id`:
 
 ```ruby
 require "state_graph"
@@ -517,13 +548,15 @@ puts resumed.state.draft       # => "Revised launch update for v0.2.0"
 puts resumed.state.approved    # => true
 ```
 
-- **Durable replay & side-effect placement:** Because pauses can resume hours later in another process or pod, `Runner#resume` replays the interrupted node from the top rather than holding an in-memory Fiber. Place paid LLM calls or external mutations either in a preceding node or after the `unless context.resumed?` guard.
-- **`ToolNode` tools & multi-call batches:** `StateGraph::Tool` blocks accept `(args, context:)` and `ToolNode` never catches `StateGraph::InterruptSignal` (even with `handle_tool_errors: true`). When an assistant turn emits multiple `tool_calls`, `ToolNode` caches already-completed tool results across the pause, delivers `context.resumed? == true` **only** to the interrupting `tool_call.id`, and resets `context` before any subsequent tool call in the batch so approvals never leak across calls.
-- **Falsy inputs & multi-interrupt isolation:** Check `context.resumed?` (not truthiness of `context.resume_value`) so resuming with `false` or `nil` (`input:` defaults to `nil`, and `StateGraph.interrupt(payload = nil)` defaults `payload` to `nil`) never re-interrupts. `context.interrupt_payload` holds the original frozen payload shown to the human, and all resume fields reset automatically before downstream nodes execute.
-- **Stale-resume protection & job retries:** `Runner#resume(thread_id:, input: nil, checkpoint_id: nil, metadata: {}, raise_on_error: true)` resumes the latest interrupted checkpoint on `thread_id`; passing `checkpoint_id:` verifies the thread head has not advanced (`CheckpointConflictError` if stale, `CheckpointNotFoundError` if missing). If a downstream node fails after the interrupted node completes in the same `resume` call, subsequent retries should dispatch `latest.interrupted? ? runner.resume(...) : runner.call(thread_id:)`.
-- **Control-flow signal & `around_step` semantics:** `StateGraph::InterruptSignal` inherits directly from `StandardError` (not `StateGraph::Error`) so `rescue StateGraph::Error` blocks never swallow pauses. Avoid swallowing `InterruptSignal` in bare `rescue` / `rescue StandardError` blocks inside nodes, tools, or `around_step` hooks—custom error-reporting hooks should `raise if e.is_a?(StateGraph::InterruptSignal)`. Calling `StateGraph.interrupt` inside an edge router raises `RoutingError`.
+- **Replay semantics:** `Runner#resume` replays the interrupted node from the top rather than holding an in-memory Fiber. Place paid LLM calls or external mutations in a preceding node or after the `unless context.resumed?` guard.
+- **Multi-tool batches:** `Tool` blocks accept `(args, context:)` and `ToolNode` never catches `InterruptSignal` (even with `handle_tool_errors: true`). Completed tool results are cached across the pause, `context.resumed?` is `true` only for the interrupting `tool_call.id`, and `context` resets before subsequent calls.
+- **Falsy inputs & isolation:** Check `context.resumed?` (not truthiness of `context.resume_value`) so resuming with `false` or `nil` never re-interrupts. `context.interrupt_payload` holds the original frozen payload, and resume fields reset before downstream nodes run.
+- **Stale-resume protection:** Passing `checkpoint_id:` to `Runner#resume(thread_id:, input: nil, checkpoint_id: nil, metadata: {}, raise_on_error: true)` rejects stale heads with `CheckpointConflictError` (`CheckpointNotFoundError` if missing). On retries after a downstream failure, dispatch `latest.interrupted? ? runner.resume(...) : runner.call(thread_id:)`.
+- **Control-flow signal:** `StateGraph::InterruptSignal` inherits directly from `StandardError` (not `StateGraph::Error`) so `rescue StateGraph::Error` never swallows pauses. Custom error-reporting hooks should `raise if e.is_a?(StateGraph::InterruptSignal)`. Calling `StateGraph.interrupt` inside an edge router raises `RoutingError`.
 
 ## Streaming & Parallel Fan-Out
+
+See [`examples/parallel_fan_out.md`](examples/parallel_fan_out.md) ([script](examples/parallel_fan_out.rb)) for the walkthrough, Mermaid diagram, and standalone example combining dynamic `Send` fan-out, static parallel edges, `Reducer::APPEND`, `on_conflict:`, and streaming.
 
 ### Streaming Events (`Runner#stream`)
 
@@ -591,11 +624,11 @@ reducer = StateGraph::Reducer.new(
 )
 ```
 
-- **Threading & GVL:** Ruby threads are real OS threads that release the GVL during I/O waits (HTTP LLM calls, DB reads, `sleep`). `max_concurrency:` (default `4`, `1` for inline sequential execution) caps provider load and in-flight HTTP connections — it is not tied to CPU core count.
-- **Deterministic Fan-In & Observers:** Worker threads never yield to caller Fibers or call observers directly; events are drained on the caller thread and reduced in dispatch order. `around_step` hooks run inside worker threads when `max_concurrency > 1` and must be thread-safe.
-- **Reducer semantics:** `Reducer::APPEND` receives only the elements a branch appended (unchanged input prefix stripped); `REPLACE` and custom reducers receive the branch's full written value.
-- **Early cancellation:** Prefer block form, `#each`, or `#take` for early exit. With manual external iteration (`enum.next`), abandoning the enumerator mid-fan-out lets in-flight and queued branches run to completion instead of cancelling.
-- **Checkpointing & Interrupts:** Checkpoints save fan-out frontiers in metadata (`Checkpoint#pending_targets`) with zero DB/Redis schema changes. A crash mid-superstep re-runs that whole superstep on resume. `StateGraph.interrupt` is not supported inside parallel fan-out branches (interrupt before fan-out or after fan-in).
+- **Threading & GVL:** Ruby threads release the GVL during I/O waits (HTTP LLM calls, DB reads, `sleep`). `max_concurrency:` (default `4`, `1` for inline sequential execution) caps in-flight work regardless of CPU core count.
+- **Deterministic fan-in:** Worker threads never yield to caller Fibers or call observers directly; events are drained on the caller thread and reduced in dispatch order. `around_step` hooks run inside worker threads when `max_concurrency > 1` and must be thread-safe.
+- **Reducer deltas:** `Reducer::APPEND` receives only newly appended elements (unchanged input prefix stripped); `REPLACE` and custom reducers receive the branch's full written value.
+- **Early cancellation:** Prefer block form, `#each`, or `#take` for early exit; abandoning a manual `enum.next` enumerator mid-fan-out lets queued branches finish.
+- **Checkpoints & interrupts:** Fan-out frontiers persist in checkpoint metadata (`Checkpoint#pending_targets`) with zero DB/Redis schema changes; a crash mid-superstep re-runs that superstep on resume. `StateGraph.interrupt` is not supported inside parallel fan-out branches (interrupt before fan-out or after fan-in).
 
 ## Hooks, Observers & Error Telemetry
 
