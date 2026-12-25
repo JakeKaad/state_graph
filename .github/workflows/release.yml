@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        ruby: [ "3.3", "3.4", "4.0" ]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Verify tag matches StateGraph::VERSION and CHANGELOG.md
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          GEM_VERSION="$(ruby -Ilib -rstate_graph/version -e 'print StateGraph::VERSION')"
+          if [ "$TAG_VERSION" != "$GEM_VERSION" ]; then
+            echo "Tag version ($TAG_VERSION) does not match StateGraph::VERSION ($GEM_VERSION)"
+            exit 1
+          fi
+          ruby script/release.rb --notes "$TAG_VERSION" > /dev/null
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+
+      - name: Run test suite
+        run: bundle exec rspec
+
+      - name: Typecheck RBS signatures
+        run: bundle exec steep check
+
+      - name: Lint code style
+        run: bundle exec rubocop
+
+      - name: Build gem with strict validation
+        run: |
+          gem build state_graph.gemspec --strict
+          rm -f state_graph-*.gem
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+      contents: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+          bundler-cache: false
+
+      - name: Build gem strictly
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          gem build state_graph.gemspec --strict
+          test -f "state_graph-${VERSION}.gem"
+
+      - name: Configure RubyGems Trusted Publishing
+        uses: rubygems/configure-rubygems-credentials@v1
+
+      - name: Push gem to RubyGems.org
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          gem push "state_graph-${VERSION}.gem"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ruby script/release.rb --notes "$VERSION" > release_notes.md
+          PRERELEASE_FLAG=""
+          if ruby -e 'exit(Gem::Version.new(ARGV[0]).prerelease? ? 0 : 1)' "$VERSION"; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          gh release create "$GITHUB_REF_NAME" "state_graph-${VERSION}.gem" \
+            --title "v${VERSION}" \
+            --notes-file release_notes.md \
+            $PRERELEASE_FLAG
