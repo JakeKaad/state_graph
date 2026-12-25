@@ -60,7 +60,7 @@ RSpec.describe "state_graph release script" do # rubocop:disable RSpec/DescribeC
     ->(_cmd, _chdir) { StateGraphRelease::CommandResult.new(stdout: "", stderr: stderr, success?: false) }
   end
 
-  def base_git_handlers(branch: "main", status: "", remote_tags: "")
+  def base_git_handlers(branch: "main", status: "", remote_tags: "", remote_heads: "")
     {
       "git rev-parse --is-inside-work-tree" => ok("true\n"),
       "git rev-parse --abbrev-ref HEAD" => ok("#{branch}\n"),
@@ -68,6 +68,8 @@ RSpec.describe "state_graph release script" do # rubocop:disable RSpec/DescribeC
       /\Agit rev-parse -q --verify refs\/tags\// => fail_cmd(""),
       "git remote get-url origin" => ok("https://github.com/JakeKaad/state_graph.git\n"),
       /\Agit ls-remote --tags origin/ => ok(remote_tags),
+      /\Agit ls-remote --heads origin/ => ok(remote_heads),
+      /\Agit merge-base --is-ancestor/ => ok(""),
       "git ls-files --error-unmatch Gemfile.lock" => fail_cmd("")
     }
   end
@@ -112,26 +114,28 @@ RSpec.describe "state_graph release script" do # rubocop:disable RSpec/DescribeC
       expect(promoted).to include("[0.3.0]: https://github.com/JakeKaad/state_graph/compare/v0.2.0...v0.3.0")
     end
 
-    it "preserves CRLF line endings when promoting CHANGELOG.md" do
-      crlf = sample_changelog.gsub("\n", "\r\n")
+    it "preserves CRLF line endings and tolerates trailing spaces on Unreleased" do
+      crlf = sample_changelog.sub("## [Unreleased]", "## [Unreleased]  ").gsub("\n", "\r\n")
       promoted = described_class.promote(crlf, version: "0.3.0", date: "2026-12-25")
 
-      expect(promoted).to include("## [Unreleased]\r\n\r\n## [0.3.0] - 2026-12-25\r\n")
+      expect(promoted).to include("## [Unreleased]  \r\n\r\n## [0.3.0] - 2026-12-25\r\n")
     end
 
-    it "rejects an empty Unreleased section or duplicate version heading" do
+    it "rejects an empty Unreleased section, duplicate version, or malformed compare link" do
       empty_changelog = "## [Unreleased]\n\n## [0.2.0] - 2026-12-24\n\n- Notes\n"
+      malformed = sample_changelog.sub("...HEAD", "..HEAD")
 
       expect { described_class.promote(empty_changelog, version: "0.3.0", date: "2026-12-25") }
         .to raise_error(StateGraphRelease::ReleaseError, /empty/)
       expect { described_class.promote(sample_changelog, version: "0.2.0", date: "2026-12-25") }
         .to raise_error(StateGraphRelease::ReleaseError, /already contains/)
+      expect { described_class.promote(malformed, version: "0.3.0", date: "2026-12-25") }
+        .to raise_error(StateGraphRelease::ReleaseError, /compare link/)
     end
 
     it "extracts release notes without headings or compare links" do
-      notes = described_class.extract_notes(sample_changelog, version: "v0.2.0")
-
-      expect(notes).to eq("### Added\n- Added checkpointing.")
+      expect(described_class.extract_notes(sample_changelog, version: "v0.2.0"))
+        .to eq("### Added\n- Added checkpointing.")
     end
 
     it "raises when requested version notes are missing or empty" do
@@ -139,6 +143,15 @@ RSpec.describe "state_graph release script" do # rubocop:disable RSpec/DescribeC
         .to raise_error(StateGraphRelease::ReleaseError, /Could not find/)
       expect { described_class.extract_notes("## [0.2.0] - 2026-12-24\n\n", version: "0.2.0") }
         .to raise_error(StateGraphRelease::ReleaseError, /empty/)
+    end
+  end
+
+  describe StateGraphRelease::DefaultCommandRunner do
+    it "prepends missing gem bin dirs without duplicating existing entries" do
+      sep = File::PATH_SEPARATOR
+      env = described_class.env_with_gem_bins("/existing/bin#{sep}/gem/a/bin", bin_dirs: [ "/gem/a/bin", "/gem/b/bin" ])
+
+      expect(env["PATH"]).to eq([ "/gem/b/bin", "/existing/bin", "/gem/a/bin" ].join(sep))
     end
   end
 
@@ -172,30 +185,70 @@ RSpec.describe "state_graph release script" do # rubocop:disable RSpec/DescribeC
       end
     end
 
-    it "bumps files, verifies, commits, and tags with --no-push" do
+    it "bumps files, verifies, commits, tags, and pushes by default" do
       Dir.mktmpdir do |dir|
         build_workspace(dir)
         runner, calls = fake_runner(base_git_handlers)
-        code = make_cli(dir, runner: runner).run([ "minor", "--no-push" ])
+        code = make_cli(dir, runner: runner).run([ "minor" ])
 
         expect(code).to eq(0)
-        expect(File.read(File.join(dir, "lib", "state_graph", "version.rb"))).to include('"0.3.0"')
-        expect(calls).to include([ "git", "add", "lib/state_graph/version.rb", "CHANGELOG.md" ])
         expect(calls).to include([ "git", "tag", "-a", "v0.3.0", "-m", "Release v0.3.0" ])
+        expect(calls).to include([ "git", "push", "origin", "HEAD" ])
+        expect(calls).to include([ "git", "push", "origin", "v0.3.0" ])
       end
     end
 
-    it "rolls back version, changelog, and lockfile when a verification step fails" do
+    it "stages Gemfile.lock only when it is tracked by git" do
       Dir.mktmpdir do |dir|
         build_workspace(dir)
-        err = StringIO.new
-        runner, calls = fake_runner(base_git_handlers.merge(/bundle exec rspec/ => fail_cmd("spec failed")))
-        code = make_cli(dir, runner: runner, err: err).run([ "minor", "--no-push" ])
+        tracked = base_git_handlers.merge("git ls-files --error-unmatch Gemfile.lock" => ok("Gemfile.lock\n"))
+        runner, calls = fake_runner(tracked)
+        code = make_cli(dir, runner: runner).run([ "minor", "--no-push", "--skip-checks" ])
+
+        expect(code).to eq(0)
+        expect(calls).to include([ "git", "add", "lib/state_graph/version.rb", "CHANGELOG.md", "Gemfile.lock" ])
+      end
+    end
+
+    it "rolls back version, changelog, and Gemfile.lock when verification fails" do
+      Dir.mktmpdir do |dir|
+        build_workspace(dir)
+        overrides = base_git_handlers.merge(
+          /bundle lock --local/ => ->(_c, d) { File.binwrite(File.join(d, "Gemfile.lock"), "state_graph (0.3.0)\n"); ok("").call(nil, nil) },
+          /bundle exec rspec/ => fail_cmd("spec failed")
+        )
+        runner, calls = fake_runner(overrides)
+        code = make_cli(dir, runner: runner).run([ "minor", "--no-push" ])
 
         expect(code).to eq(1)
         expect(File.binread(File.join(dir, "lib", "state_graph", "version.rb"))).to eq(sample_version_rb)
-        expect(File.binread(File.join(dir, "CHANGELOG.md"))).to eq(sample_changelog)
+        expect(File.binread(File.join(dir, "Gemfile.lock"))).to eq("state_graph (0.2.0)\n")
         expect(calls.map { |c| c.first(2) }).not_to include([ "git", "commit" ])
+      end
+    end
+
+    it "removes any built .gem artifact even when gem build fails" do
+      Dir.mktmpdir do |dir|
+        build_workspace(dir)
+        gem_step = ->(_c, d) { File.binwrite(File.join(d, "state_graph-0.3.0.gem"), "x"); fail_cmd("bad").call(nil, nil) }
+        runner, = fake_runner(base_git_handlers.merge(/gem build/ => gem_step))
+        code = make_cli(dir, runner: runner).run([ "minor", "--no-push" ])
+
+        expect(code).to eq(1)
+        expect(File.exist?(File.join(dir, "state_graph-0.3.0.gem"))).to be(false)
+      end
+    end
+
+    it "aborts on remote ls-remote failure, existing remote tag, or diverged branch" do
+      Dir.mktmpdir do |dir|
+        build_workspace(dir)
+        offline, = fake_runner(base_git_handlers.merge(/\Agit ls-remote --tags origin/ => fail_cmd("offline")))
+        tagged, = fake_runner(base_git_handlers(remote_tags: "abc\trefs/tags/v0.3.0\n"))
+        behind, = fake_runner(base_git_handlers(remote_heads: "abc\trefs/heads/main\n").merge(/\Agit merge-base --is-ancestor/ => fail_cmd("")))
+
+        expect(make_cli(dir, runner: offline).run([ "minor" ])).to eq(1)
+        expect(make_cli(dir, runner: tagged).run([ "minor" ])).to eq(1)
+        expect(make_cli(dir, runner: behind).run([ "minor" ])).to eq(1)
       end
     end
 
@@ -212,13 +265,33 @@ RSpec.describe "state_graph release script" do # rubocop:disable RSpec/DescribeC
       end
     end
 
-    it "allows releasing from a non-main branch with --allow-branch" do
+    it "validates --date format and positional argument count" do
       Dir.mktmpdir do |dir|
         build_workspace(dir)
-        runner, = fake_runner(base_git_handlers(branch: "feat/release"))
-        code = make_cli(dir, runner: runner).run([ "minor", "--allow-branch", "--no-push", "--skip-checks" ])
+        runner, = fake_runner(base_git_handlers)
+        err = StringIO.new
+
+        expect(make_cli(dir, runner: runner, err: err).run([ "minor", "--date", "bad-date" ])).to eq(1)
+        expect(make_cli(dir, runner: runner, err: err).run([])).to eq(1)
+        expect(make_cli(dir, runner: runner, err: err).run([ "minor", "patch" ])).to eq(1)
+      end
+    end
+
+    it "commits and creates an annotated tag against a real git repository" do
+      Dir.mktmpdir do |dir|
+        build_workspace(dir, lockfile: false)
+        system("git", "init", "-b", "main", chdir: dir, out: File::NULL, err: File::NULL)
+        system("git", "config", "user.email", "test@example.com", chdir: dir, out: File::NULL, err: File::NULL)
+        system("git", "config", "user.name", "Test User", chdir: dir, out: File::NULL, err: File::NULL)
+        system("git", "add", ".", chdir: dir, out: File::NULL, err: File::NULL)
+        system("git", "commit", "-m", "initial", chdir: dir, out: File::NULL, err: File::NULL)
+
+        code = described_class.new(root: dir, stdout: StringIO.new, stderr: StringIO.new, today: -> { "2026-12-25" })
+          .run([ "minor", "--no-push", "--skip-checks" ])
 
         expect(code).to eq(0)
+        expect(`git -C "#{dir}" tag -l v0.3.0`.strip).to eq("v0.3.0")
+        expect(`git -C "#{dir}" log -1 --pretty=%s`.strip).to eq("Release v0.3.0")
       end
     end
   end

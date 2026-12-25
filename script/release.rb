@@ -40,7 +40,7 @@ module StateGraphRelease
     def bump_file_content(content, target)
       raise ReleaseError, "Could not find VERSION constant in lib/state_graph/version.rb" unless content.match?(VERSION_LINE_PATTERN)
 
-      content.sub(VERSION_LINE_PATTERN, "\\1#{target}\\3")
+      content.sub(VERSION_LINE_PATTERN) { "#{Regexp.last_match(1)}#{target}#{Regexp.last_match(3)}" }
     end
 
     def bump_keyword(current, keyword)
@@ -79,10 +79,11 @@ module StateGraphRelease
   end
 
   module Changelog
-    UNRELEASED_PATTERN = /\A## \[Unreleased\]\z/
+    UNRELEASED_PATTERN = /\A## \[Unreleased\]\s*\z/
     SECTION_HEADING_PATTERN = /\A## \[/
     REF_LINK_PATTERN = /\A\[[^\]]+\]:\s+https?:\/\//
-    UNRELEASED_LINK_PATTERN = /\A\[Unreleased\]:\s+(\S+)\/compare\/v(\S+?)\.\.\.HEAD\z/
+    UNRELEASED_LINK_PREFIX = /\A\[Unreleased\]:/i
+    UNRELEASED_LINK_PATTERN = /\A\[Unreleased\]:\s+(\S+)\/compare\/v(\S+?)\.\.\.HEAD\s*\z/
 
     module_function
 
@@ -134,10 +135,14 @@ module StateGraphRelease
     end
 
     def update_compare_links!(lines, version)
-      link_idx = lines.index { |line| line.match?(UNRELEASED_LINK_PATTERN) }
+      link_idx = lines.index { |line| line.match?(UNRELEASED_LINK_PREFIX) }
       return unless link_idx
 
       match = lines[link_idx].match(UNRELEASED_LINK_PATTERN)
+      unless match
+        raise ReleaseError, "Unexpected '[Unreleased]:' compare link format in CHANGELOG.md: #{lines[link_idx]}"
+      end
+
       base_url = match[1]
       previous_version = match[2]
 
@@ -152,9 +157,118 @@ module StateGraphRelease
   end
 
   class DefaultCommandRunner
+    def self.env_with_gem_bins(current_path = ENV["PATH"].to_s, bin_dirs: default_gem_bin_dirs)
+      existing = current_path.split(File::PATH_SEPARATOR).reject(&:empty?)
+      normalized_existing = existing.map { |entry| normalize_path(entry) }
+      missing = bin_dirs.reject { |dir| normalized_existing.include?(normalize_path(dir)) }
+      { "PATH" => (missing + existing).join(File::PATH_SEPARATOR) }
+    end
+
+    def self.default_gem_bin_dirs
+      dirs = Gem.path.map { |dir| File.join(dir, "bin") } + [ Gem.bindir ]
+      dirs.uniq.select { |dir| Dir.exist?(dir) }
+    end
+
+    def self.normalize_path(path)
+      cleaned = path.tr("\\", "/").chomp("/")
+      Gem.win_platform? ? cleaned.downcase : cleaned
+    end
+
     def run(cmd, chdir:)
-      stdout, stderr, status = Open3.capture3(*cmd, chdir: chdir)
+      stdout, stderr, status = Open3.capture3(self.class.env_with_gem_bins, *cmd, chdir: chdir)
       CommandResult.new(stdout: stdout, stderr: stderr, success?: status.success?)
+    end
+  end
+
+  class GitPreflight
+    def initialize(command_runner:, root:)
+      @command_runner = command_runner
+      @root = root
+    end
+
+    def warnings(target:, allow_branch:, push:)
+      list = []
+      unless run_cmd([ "git", "rev-parse", "--is-inside-work-tree" ]).success?
+        return [ "Not inside a git repository: #{root}" ]
+      end
+
+      branch = check_branch(list, allow_branch)
+      check_clean_tree(list)
+      check_local_tag(list, target)
+      check_remote(list, target, branch) if push
+      list
+    end
+
+    private
+
+    attr_reader :command_runner, :root
+
+    def check_branch(list, allow_branch)
+      result = run_cmd([ "git", "rev-parse", "--abbrev-ref", "HEAD" ])
+      branch = result.stdout.strip
+      unless allow_branch || (result.success? && branch == "main")
+        list << "Must release from 'main' branch (current: '#{branch}'). Pass --allow-branch to override."
+      end
+      branch
+    end
+
+    def check_clean_tree(list)
+      result = run_cmd([ "git", "status", "--porcelain" ])
+      return if result.success? && result.stdout.strip.empty?
+
+      list << "Working tree is not clean. Commit or stash changes before releasing."
+    end
+
+    def check_local_tag(list, target)
+      tag = "v#{target}"
+      result = run_cmd([ "git", "rev-parse", "-q", "--verify", "refs/tags/#{tag}" ])
+      list << "Git tag '#{tag}' already exists locally." if result.success?
+    end
+
+    def check_remote(list, target, branch)
+      origin = run_cmd([ "git", "remote", "get-url", "origin" ])
+      unless origin.success?
+        list << "Git remote 'origin' is not configured. Pass --no-push to release locally."
+        return
+      end
+
+      return unless check_remote_tag(list, target)
+
+      check_remote_head(list, branch)
+    end
+
+    def check_remote_tag(list, target)
+      tag = "v#{target}"
+      remote_tag = run_cmd([ "git", "ls-remote", "--tags", "origin", "refs/tags/#{tag}" ])
+      unless remote_tag.success?
+        detail = remote_tag.stderr.strip
+        list << "Could not query remote 'origin' (#{detail}). Pass --no-push to release locally."
+        return false
+      end
+
+      list << "Git tag '#{tag}' already exists on origin." unless remote_tag.stdout.strip.empty?
+      true
+    end
+
+    def check_remote_head(list, branch)
+      return if branch.empty? || branch == "HEAD"
+
+      remote_head = run_cmd([ "git", "ls-remote", "--heads", "origin", "refs/heads/#{branch}" ])
+      unless remote_head.success?
+        list << "Could not query remote branch 'origin/#{branch}' (#{remote_head.stderr.strip})."
+        return
+      end
+
+      return if remote_head.stdout.strip.empty?
+
+      remote_sha = remote_head.stdout.split.first
+      return if run_cmd([ "git", "merge-base", "--is-ancestor", remote_sha, "HEAD" ]).success?
+
+      list << "Local '#{branch}' is behind or diverged from 'origin/#{branch}'. Pull/rebase before releasing."
+    end
+
+    def run_cmd(cmd)
+      command_runner.run(cmd, chdir: root)
     end
   end
 
@@ -182,6 +296,7 @@ module StateGraphRelease
       @stderr = stderr
       @command_runner = command_runner
       @today = today
+      @preflight = GitPreflight.new(command_runner: command_runner, root: root)
     end
 
     def run(argv)
@@ -198,7 +313,7 @@ module StateGraphRelease
 
     private
 
-    attr_reader :root, :stdout, :stderr, :command_runner, :today
+    attr_reader :root, :stdout, :stderr, :command_runner, :today, :preflight
 
     def default_options
       {
@@ -258,56 +373,12 @@ module StateGraphRelease
       new_changelog = Changelog.promote(changelog_raw, version: target, date: date)
       notes = Changelog.extract_notes(new_changelog, version: target)
 
-      warnings = preflight_warnings(target, options)
+      warnings = preflight.warnings(target: target, allow_branch: options[:allow_branch], push: options[:push])
       return print_dry_run(current: current, target: target, date: date, notes: notes, warnings: warnings, options: options) if options[:dry_run]
 
       raise ReleaseError, warnings.first unless warnings.empty?
 
       apply_and_release(target: target, new_version: new_version, new_changelog: new_changelog, options: options)
-    end
-
-    def preflight_warnings(target, options)
-      warnings = []
-      unless run_cmd([ "git", "rev-parse", "--is-inside-work-tree" ]).success?
-        return [ "Not inside a git repository: #{root}" ]
-      end
-
-      check_branch(warnings, options)
-      check_clean_tree(warnings)
-      check_local_tag(warnings, target)
-      check_remote(warnings, target) if options[:push]
-      warnings
-    end
-
-    def check_branch(warnings, options)
-      return if options[:allow_branch]
-
-      result = run_cmd([ "git", "rev-parse", "--abbrev-ref", "HEAD" ])
-      branch = result.stdout.strip
-      warnings << "Must release from 'main' branch (current: '#{branch}'). Pass --allow-branch to override." unless result.success? && branch == "main"
-    end
-
-    def check_clean_tree(warnings)
-      result = run_cmd([ "git", "status", "--porcelain" ])
-      warnings << "Working tree is not clean. Commit or stash changes before releasing." unless result.success? && result.stdout.strip.empty?
-    end
-
-    def check_local_tag(warnings, target)
-      tag = "v#{target}"
-      result = run_cmd([ "git", "rev-parse", "-q", "--verify", "refs/tags/#{tag}" ])
-      warnings << "Git tag '#{tag}' already exists locally." if result.success?
-    end
-
-    def check_remote(warnings, target)
-      origin = run_cmd([ "git", "remote", "get-url", "origin" ])
-      unless origin.success?
-        warnings << "Git remote 'origin' is not configured. Pass --no-push to release locally."
-        return
-      end
-
-      tag = "v#{target}"
-      remote_tag = run_cmd([ "git", "ls-remote", "--tags", "origin", "refs/tags/#{tag}" ])
-      warnings << "Git tag '#{tag}' already exists on origin." if remote_tag.success? && !remote_tag.stdout.strip.empty?
     end
 
     def print_dry_run(current:, target:, date:, notes:, warnings:, options:)
@@ -329,7 +400,7 @@ module StateGraphRelease
     def planned_commands(target, options)
       commands = []
       commands << lockfile_cmd if File.exist?(path_for(LOCKFILE))
-      commands.concat(verification_commands) unless options[:skip_checks]
+      commands.concat(verification_steps.map(&:last)) unless options[:skip_checks]
       commands << [ "git", "commit", "-m", "Release v#{target}" ]
       commands << [ "git", "tag", "-a", "v#{target}", "-m", "Release v#{target}" ]
       if options[:push]
@@ -344,7 +415,7 @@ module StateGraphRelease
       begin
         File.binwrite(path_for(VERSION_FILE), new_version)
         File.binwrite(path_for(CHANGELOG_FILE), new_changelog)
-        run_step!(lockfile_cmd, "Failed to update Gemfile.lock") if File.exist?(path_for(LOCKFILE))
+        run_step!(lockfile_cmd, "Failed to update Gemfile.lock", label: "bundle lock --local") if File.exist?(path_for(LOCKFILE))
         run_verification!(target) unless options[:skip_checks]
       rescue StandardError
         restore_files(snapshots)
@@ -367,10 +438,9 @@ module StateGraphRelease
     end
 
     def run_verification!(target)
-      run_step!([ RbConfig.ruby, "-S", "bundle", "exec", "rspec" ], "rspec failed")
-      run_step!([ RbConfig.ruby, "-S", "bundle", "exec", "steep", "check" ], "steep check failed")
-      run_step!([ RbConfig.ruby, "-S", "bundle", "exec", "rubocop" ], "rubocop failed")
-      run_step!([ RbConfig.ruby, "-S", "gem", "build", GEMSPEC_FILE, "--strict" ], "gem build --strict failed")
+      verification_steps.each do |label, cmd|
+        run_step!(cmd, "#{label} failed", label: label)
+      end
     ensure
       remove_built_gem(target)
     end
@@ -384,12 +454,12 @@ module StateGraphRelease
       [ RbConfig.ruby, "-S", "bundle", "lock", "--local" ]
     end
 
-    def verification_commands
+    def verification_steps
       [
-        [ RbConfig.ruby, "-S", "bundle", "exec", "rspec" ],
-        [ RbConfig.ruby, "-S", "bundle", "exec", "steep", "check" ],
-        [ RbConfig.ruby, "-S", "bundle", "exec", "rubocop" ],
-        [ RbConfig.ruby, "-S", "gem", "build", GEMSPEC_FILE, "--strict" ]
+        [ "rspec", [ RbConfig.ruby, "-S", "bundle", "exec", "rspec" ] ],
+        [ "steep check", [ RbConfig.ruby, "-S", "bundle", "exec", "steep", "check" ] ],
+        [ "rubocop", [ RbConfig.ruby, "-S", "bundle", "exec", "rubocop" ] ],
+        [ "gem build --strict", [ RbConfig.ruby, "-S", "gem", "build", GEMSPEC_FILE, "--strict" ] ]
       ]
     end
 
@@ -417,11 +487,18 @@ module StateGraphRelease
       end
     end
 
-    def run_step!(cmd, message)
-      stdout.puts "==> #{cmd.join(' ')}"
+    def run_step!(cmd, message, label: nil)
+      display = label || cmd.join(" ")
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       result = run_cmd(cmd)
-      return result if result.success?
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 
+      if result.success?
+        stdout.puts format("[PASS] %s (%.1fs)", display, elapsed)
+        return result
+      end
+
+      stdout.puts format("[FAIL] %s (%.1fs)", display, elapsed)
       stderr.write(result.stdout) unless result.stdout.empty?
       stderr.write(result.stderr) unless result.stderr.empty?
       raise ReleaseError, message
