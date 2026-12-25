@@ -17,11 +17,11 @@ RSpec.describe "state_graph OSS packaging" do # rubocop:disable RSpec/DescribeCl
     err.string
   end
 
-  def extract_readme_ruby_example(heading)
-    readme = File.read(File.join(gem_root, "README.md"), encoding: "UTF-8")
-    pattern = /^#{Regexp.escape(heading)}\n.*?^```ruby\n(.*?)^```/m
-    match = readme.match(pattern)
-    raise "Could not find Ruby example under #{heading.inspect}" unless match
+  def extract_readme_block(filename, heading, lang)
+    content = File.read(File.join(gem_root, filename), encoding: "UTF-8")
+    pattern = /^#{Regexp.escape(heading)}\n.*?^```#{Regexp.escape(lang)}\n(.*?)^```/m
+    match = content.match(pattern)
+    raise "Could not find #{lang} block under #{heading.inspect} in #{filename}" unless match
 
     match[1]
   end
@@ -30,10 +30,23 @@ RSpec.describe "state_graph OSS packaging" do # rubocop:disable RSpec/DescribeCl
     stdout = StringIO.new
     previous_stdout = $stdout
     $stdout = stdout
-    Module.new.module_eval(code, filename, 1)
-    stdout.string
+    value = Module.new.module_eval(code, filename, 1)
+    [ stdout.string, value ]
   ensure
     $stdout = previous_stdout
+  end
+
+  def conditional_mermaid_graph
+    noop = ->(state) { state }
+    StateGraph::Graph.new(
+      entry: :draft,
+      nodes: { draft: noop, review: noop, publish: noop },
+      edges: {
+        draft: :review,
+        review: { target: ->(_state) { :approved }, targets: { approved: :publish, revise: :draft } },
+        publish: StateGraph::FINISH
+      }
+    )
   end
 
   it "validates the gemspec with zero warnings and zero runtime dependencies" do
@@ -51,37 +64,75 @@ RSpec.describe "state_graph OSS packaging" do # rubocop:disable RSpec/DescribeCl
     expect(gemspec.metadata["rubygems_mfa_required"]).to eq("true")
   end
 
-  it "packages lib, sig, README, LICENSE, and CHANGELOG without dev files" do
+  it "packages lib, sig, README, LICENSE, and CHANGELOG without dev or example files" do
     expect(gemspec.files).to include("lib/state_graph.rb", "sig/state_graph.rbs", "README.md", "LICENSE", "CHANGELOG.md")
-    expect(gemspec.files.grep(/\A(spec|\.github)\//)).to be_empty
+    expect(gemspec.files.grep(/\A(spec|\.github|examples)\//)).to be_empty
     expect(gemspec.files).not_to include("Gemfile", "Rakefile")
   end
 
-  it "executes the README cyclic Draft/Critic/Revise workflow with retry and Mermaid export" do
-    code = extract_readme_ruby_example("## Runnable Example: Cyclic Draft / Critic / Revise Workflow")
-    output = run_isolated_example(code, "readme_draft_critic.rb")
+  it "executes the README Quick Example" do
+    code = extract_readme_block("README.md", "## Quick Example", "ruby")
+    _output, value = run_isolated_example(code, "readme_quick_example.rb")
 
-    expect(output).to include("Completed: true", "Revisions: 2", "Total tokens: 414", "flowchart TD")
+    expect(value).to be(true)
+  end
+
+  it "matches the README rendered Mermaid block to MermaidExporter output" do
+    mermaid = extract_readme_block("README.md", "## Conditional Target Maps & Mermaid Export", "mermaid")
+
+    expect(mermaid.strip).to eq(conditional_mermaid_graph.to_mermaid(direction: "TD"))
+  end
+
+  it "executes the README cyclic Draft/Critic/Revise workflow with retry and Mermaid export" do
+    code = extract_readme_block("README.md", "## Runnable Example: Cyclic Draft / Critic / Revise Workflow", "ruby")
+    output, = run_isolated_example(code, "readme_draft_critic.rb")
+
+    expect(output).to include("Completed: true", "Revisions: 2", "Wanted to share our latest update.", "flowchart TD")
   end
 
   it "executes the README ReAct tool-calling workflow preserving thinking signatures" do
-    code = extract_readme_ruby_example("## Runnable Example: ReAct Tool-Calling Loop & Reasoning Signatures")
-    output = run_isolated_example(code, "readme_react_agent.rb")
+    code = extract_readme_block("README.md", "## Runnable Example: ReAct Tool-Calling Loop & Reasoning Signatures", "ruby")
+    output, = run_isolated_example(code, "readme_react_agent.rb")
 
-    expect(output).to include("22°C", "[REDACTED]", "167")
+    expect(output).to include("22°C", "anthropic", "[REDACTED]")
   end
 
   it "executes the README checkpointing and time-travel history example" do
-    code = extract_readme_ruby_example("## Checkpointing & Time-Travel History")
-    output = run_isolated_example(code, "readme_checkpointing.rb")
+    code = extract_readme_block("README.md", "## Checkpointing & Time-Travel History", "ruby")
+    output, = run_isolated_example(code, "readme_checkpointing.rb")
 
     expect(output).to include("20", "false", "50")
   end
 
   it "executes the README human-in-the-loop interrupt and resume example" do
-    code = extract_readme_ruby_example("## Human-in-the-Loop Interrupts & Resume")
-    output = run_isolated_example(code, "readme_hitl.rb")
+    code = extract_readme_block("README.md", "## Human-in-the-Loop Interrupts & Resume", "ruby")
+    output, = run_isolated_example(code, "readme_hitl.rb")
 
     expect(output).to include("true", "Revised launch update for v0.2.0")
+  end
+
+  {
+    "draft_critic" => "Total tokens: 414",
+    "react_agent" => "Total tokens: 167",
+    "checkpointing" => "Forked receipt: Order ORD-101: $54.00",
+    "human_in_the_loop" => "Final amount: 4500",
+    "parallel_fan_out" => "Summary: 3 topics (needs_citations)",
+    "custom_adapter" => "[StdoutAdapter]"
+  }.each do |basename, expected_text|
+    it "executes examples/#{basename}.rb and matches its Mermaid diagram in examples/#{basename}.md" do
+      code = File.read(File.join(gem_root, "examples", "#{basename}.rb"), encoding: "UTF-8")
+      expected_mermaid = extract_readme_block("examples/#{basename}.md", "## Graph Topology", "mermaid").strip
+      output, = run_isolated_example(code, "#{basename}.rb")
+
+      expect(output).to include("flowchart TD", expected_mermaid, expected_text)
+    end
+  end
+
+  it "links every companion example guide and script from examples/README.md" do
+    index = File.read(File.join(gem_root, "examples", "README.md"), encoding: "UTF-8")
+    expected_links = %w[draft_critic react_agent checkpointing human_in_the_loop parallel_fan_out custom_adapter]
+      .flat_map { |name| [ "(#{name}.md)", "(#{name}.rb)" ] }
+
+    expect(index).to include(*expected_links)
   end
 end
