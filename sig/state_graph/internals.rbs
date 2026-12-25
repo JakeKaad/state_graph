@@ -27,4 +27,57 @@ module StateGraph
 
     attr_reader sink: untyped
   end
+
+  class FanOutStep
+    class Result < Data
+      attr_reader state: untyped
+      attr_reader frontier: Array[target]
+      attr_reader node_names: Array[Symbol | String]
+      attr_reader checkpoint_metadata: Hash[Symbol, untyped]
+
+      def self.members: () -> Array[Symbol]
+
+      def self.new: (
+        state: untyped,
+        frontier: Array[target],
+        node_names: Array[Symbol | String],
+        checkpoint_metadata: Hash[Symbol, untyped]
+      ) -> instance
+
+      def initialize: (
+        state: untyped,
+        frontier: Array[target],
+        node_names: Array[Symbol | String],
+        checkpoint_metadata: Hash[Symbol, untyped]
+      ) -> void
+    end
+
+    def initialize: (
+      parallel_executor: ParallelExecutor,
+      observer_dispatcher: ObserverDispatcher,
+      reducer: Reducer
+    ) -> void
+
+    def call: (
+      frontier: Array[target],
+      state: untyped,
+      step_number: Integer,
+      metadata: Hash[Symbol | String, untyped],
+      trace: Array[TraceStep],
+      events: EventEmitter
+    ) -> Result
+
+    private
+
+    attr_reader parallel_executor: ParallelExecutor
+    attr_reader observer_dispatcher: ObserverDispatcher
+    attr_reader reducer: Reducer
+
+    def build_tasks: (Array[target] frontier, untyped state) -> Array[ParallelExecutor::Task]
+    def token_callback: (EventEmitter events, Integer step_number) -> untyped
+    def record_outcomes: (Array[ParallelExecutor::Outcome] outcomes, step_number: Integer, trace: Array[TraceStep], events: EventEmitter) -> Array[TraceStep]
+    def raise_first_failure!: (Array[ParallelExecutor::Outcome] outcomes, step_number: Integer, state: untyped, trace: Array[TraceStep]) -> void
+    def reduce: (Array[ParallelExecutor::Outcome] outcomes, base_state: untyped, step_number: Integer, trace: Array[TraceStep]) -> untyped
+    def build_checkpoint_metadata: (Array[Symbol | String] node_names, Integer branch_count, Array[TraceStep] branch_steps) -> Hash[Symbol, untyped]
+  end
 end

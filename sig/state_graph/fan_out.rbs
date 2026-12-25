@@ -152,4 +152,129 @@ module StateGraph
     def apply_to_state: (State base_state, Hash[untyped, untyped] resolved) -> State
     def apply_to_data: (Data base_state, Hash[untyped, untyped] resolved, Integer? step_number) -> untyped
   end
+
+  class ParallelExecutor
+    class Task < Data
+      attr_reader branch_index: Integer
+      attr_reader node_name: Symbol | String
+      attr_reader input: untyped
+
+      def self.members: () -> Array[Symbol]
+      def self.new: (branch_index: Integer, node_name: Symbol | String, input: untyped) -> instance
+      def initialize: (branch_index: Integer, node_name: Symbol | String, input: untyped) -> void
+    end
+
+    class Outcome < Data
+      attr_reader task: Task
+      attr_reader status: Symbol
+      attr_reader state: untyped
+      attr_reader next_target: untyped
+      attr_reader trace_steps: Array[TraceStep]
+      attr_reader error: (NodeExecutionError | RoutingError)?
+
+      def self.members: () -> Array[Symbol]
+      def self.completed: (Task task, state: untyped, next_target: untyped, trace_step: TraceStep) -> Outcome
+      def self.failed: (Task task, error: NodeExecutionError | RoutingError, trace_steps: Array[TraceStep]) -> Outcome
+      def self.skipped: (Task task) -> Outcome
+
+      def self.new: (
+        task: Task,
+        status: Symbol,
+        state: untyped,
+        next_target: untyped,
+        trace_steps: Array[TraceStep],
+        error: (NodeExecutionError | RoutingError)?
+      ) -> instance
+
+      def initialize: (
+        task: Task,
+        status: Symbol,
+        state: untyped,
+        next_target: untyped,
+        trace_steps: Array[TraceStep],
+        error: (NodeExecutionError | RoutingError)?
+      ) -> void
+
+      def completed?: () -> bool
+      def failed?: () -> bool
+      def skipped?: () -> bool
+    end
+
+    class Cancellation
+      def initialize: () -> void
+      def cancel!: () -> void
+      def cancelled?: () -> bool
+
+      private
+
+      attr_reader mutex: Mutex
+    end
+
+    def initialize: (step_executor: StepExecutor, max_concurrency: Integer) -> void
+
+    def call: (
+      tasks: Array[Task],
+      step_number: Integer,
+      metadata: Hash[Symbol | String, untyped],
+      trace: Array[TraceStep],
+      ?on_token: untyped
+    ) -> Array[Outcome]
+
+    private
+
+    attr_reader step_executor: StepExecutor
+    attr_reader max_concurrency: Integer
+
+    def execute_inline: (
+      tasks: Array[Task],
+      step_number: Integer,
+      metadata: Hash[Symbol | String, untyped],
+      trace: Array[TraceStep],
+      on_token: untyped
+    ) -> Array[Outcome]
+
+    def execute_threaded: (
+      tasks: Array[Task],
+      step_number: Integer,
+      metadata: Hash[Symbol | String, untyped],
+      trace: Array[TraceStep],
+      on_token: untyped
+    ) -> Array[Outcome]
+
+    def spawn_worker: (
+      work: Thread::Queue,
+      events: Thread::Queue,
+      cancellation: Cancellation,
+      step_number: Integer,
+      metadata: Hash[Symbol | String, untyped],
+      trace: Array[TraceStep],
+      emit_tokens: bool
+    ) -> Thread
+
+    def drain_events: (events: Thread::Queue, expected_count: Integer, on_token: untyped) -> Array[Outcome]
+
+    def run_task: (
+      task: Task,
+      step_number: Integer,
+      metadata: Hash[Symbol | String, untyped],
+      trace: Array[TraceStep],
+      stream_writer: untyped
+    ) -> Outcome
+
+    def execute_branch: (
+      task: Task,
+      step_number: Integer,
+      metadata: Hash[Symbol | String, untyped],
+      local_trace: Array[TraceStep],
+      base_len: Integer,
+      stream_writer: untyped
+    ) -> [ untyped, resolved_target, TraceStep ]
+
+    def unsupported_interrupt_error: (
+      Task task,
+      Integer step_number,
+      Array[TraceStep] local_trace,
+      Integer base_len
+    ) -> NodeExecutionError
+  end
 end

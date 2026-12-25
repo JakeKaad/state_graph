@@ -60,7 +60,7 @@ module StateGraph
     attr_reader step_number: Integer
     attr_reader node_name: Symbol | String
     attr_reader status: Symbol
-    attr_reader next_node: (Symbol | String)?
+    attr_reader next_node: (Symbol | String | Array[Symbol | String])?
     attr_reader duration_ms: Integer
     attr_reader metadata: Hash[Symbol | String, untyped]
     attr_reader error_class: String?
@@ -74,7 +74,7 @@ module StateGraph
       step_number: Integer,
       node_name: Symbol | String,
       status: Symbol,
-      ?next_node: (Symbol | String)?,
+      ?next_node: (Symbol | String | Array[Symbol | String])?,
       ?duration_ms: Integer,
       ?metadata: Hash[Symbol | String, untyped],
       ?error_class: String?,
@@ -87,7 +87,7 @@ module StateGraph
       step_number: Integer,
       node_name: Symbol | String,
       status: Symbol,
-      ?next_node: (Symbol | String)?,
+      ?next_node: (Symbol | String | Array[Symbol | String])?,
       ?duration_ms: Integer,
       ?metadata: Hash[Symbol | String, untyped],
       ?error_class: String?,
@@ -286,7 +286,9 @@ module StateGraph
       ?resumed: bool,
       ?resume_value: untyped,
       ?interrupt_payload: untyped,
-      ?interrupt_frame: untyped
+      ?interrupt_frame: untyped,
+      ?stream_writer: untyped,
+      ?notify_observers: bool
     ) -> [ untyped, (Symbol | String), TraceStep ]
 
     private
@@ -304,8 +306,10 @@ module StateGraph
       step_metadata: Hash[Symbol | String, untyped],
       trace: Array[TraceStep],
       started_at: Time,
-      finished_at: Time
+      finished_at: Time,
+      ?notify_observers: bool
     ) -> (Symbol | String)
+    def trace_next_node: (untyped target) -> (Symbol | String | Array[Symbol | String])
     def extract_interrupt_metadata: (InterruptSignal signal, ?untyped completed_output) -> Hash[Symbol, untyped]
     def extract_failure_metadata: (StandardError error, ?untyped completed_output) -> Hash[Symbol, untyped]
     def copy_output_telemetry: (Hash[Symbol, untyped] metadata, untyped completed_output) -> void
