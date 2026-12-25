@@ -1,3 +1,13 @@
 module StateGraph
   FINISH: Symbol
+
+  def self.interrupt: (?untyped payload) -> bot
+
+  class InterruptSignal < StandardError
+    attr_reader payload: untyped
+    attr_reader frame: untyped
+
+    def initialize: (?untyped payload, ?String message, ?frame: untyped) -> void
+    def with_frame: (untyped frame) -> InterruptSignal
+  end
 end

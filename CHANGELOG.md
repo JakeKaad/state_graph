@@ -7,16 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+
 ### Added
-- **Checkpointing & Time-Travel History (`SG-201`):** Added immutable `StateGraph::Checkpoint` DTO, `Checkpointers::Base` Template Method contract (with 4-method duck-type support), `Checkpointers::MemorySaver` (`Checkpointers::Memory` alias), lazy-loaded `Checkpointers::Postgres` (`pool:` incl. `ActiveRecord::Base.connection_pool`, `connection:`, `url:`, read-only `.schema_sql`, atomic advisory-lock head CAS, quoted identifiers, 63-byte index cap, `state::text` JSONB reads, `#close`), lazy-loaded `Checkpointers::Redis` (Cluster-safe hash tags, atomic Lua CAS scripts, optional `ttl:`, `#close`), and host-owned Rails generator `bin/rails generate state_graph:postgres`.
-- **Safe OO JSON Serialization:** Added ActiveSupport-compatible `#as_json(_options = nil, encoder: nil)`, `#to_json(*args)`, and `.from_h(hash, decoder: nil)` to `State`, `Message`, `ToolCall`, `Thinking`, and `Usage`, internal `JsonCodec` fallback, and allowlisted `Checkpointers::JsonSerializer` supporting custom `Data.define` structs and `#as_json`/`.from_h` classes.
-- **Runner Resume, Fork & History:** Extended `Runner` with optional `checkpointer:`, `#history(thread_id:, limit:)`, `thread_id:`/`checkpoint_id:` support on `#call`, optimistic head CAS, and `RunResult#thread_id`/`#checkpoint_id`.
+- **Human-in-the-Loop Interrupts & Resume:** Added `StateGraph.interrupt(payload = nil)` and `StateGraph::InterruptSignal < StandardError` (never swallowed by `rescue StateGraph::Error` or `ToolNode`'s default `handle_tool_errors: true`), `RunResult#interrupted?` / `#interrupt_payload`, `TraceStep` `status: :interrupted` observer notifications, `Context#resumed?` / `#resume_value` / `#interrupt_payload`, `Checkpoint#interrupted?` / `#interrupt_payload` (with string-key JSON normalization and `Checkpoint#with` support stored inside existing metadata with zero DB/Redis schema changes), `ToolNode` per-call HITL isolation and completed-call caching across multi-tool batches, and `Runner#resume(thread_id:, input: nil, checkpoint_id: nil, metadata: {}, raise_on_error: true)` with optimistic stale-resume conflict detection and per-step context reset.
+- **Checkpointing & Time-Travel History:** Added immutable `StateGraph::Checkpoint` DTO, `Checkpointers::Base` Template Method contract (with 4-method duck-type support), `Checkpointers::MemorySaver` (`Checkpointers::Memory` alias), lazy-loaded `Checkpointers::Postgres` (`pool:` incl. `ActiveRecord::Base.connection_pool`, `connection:`, `url:`, read-only `.schema_sql`, transactional two-statement advisory-lock head CAS with ambient-transaction `SAVEPOINT` support, quoted identifiers, 63-byte index cap, `state::text` JSONB reads, ownership-safe `#close`), lazy-loaded `Checkpointers::Redis` (Cluster-safe hash tags, atomic Lua CAS scripts, optional `ttl:`, `#close`), and host-owned Rails generator `bin/rails generate state_graph:postgres`.
+- **Safe OO JSON Serialization:** Added ActiveSupport-compatible `#as_json(options = nil, encoder: nil, **kwargs)`, `#to_json(*args)`, and `.from_h(hash, decoder: nil)` to `State`, `Prompt`, `Message`, `ToolCall`, `Thinking`, and `Usage`, internal `JsonCodec` fallback, and allowlisted `Checkpointers::JsonSerializer` supporting custom `Data.define` structs (reading `members` directly even when `#to_h` is overridden) and `#as_json`/`.from_h` classes.
+- **Runner Resume, Fork & History:** Extended `Runner` with optional `checkpointer:`, `#history(thread_id:, limit: nil)`, `thread_id:`/`checkpoint_id:` support on `#call`, optimistic head CAS, and `RunResult#thread_id`/`#checkpoint_id`.
 - **Checkpoint Error Taxonomy:** Added `CheckpointError`, `CheckpointNotFoundError`, and `CheckpointConflictError` preserving `#cause`, original backtrace, and completed-step `TraceTelemetry` / `Usage`.
 
 ### Changed
-- **Runner Decomposition:** Extracted internal `# @api private` collaborators `ObserverDispatcher`, `StepExecutor`, and `CheckpointSession`, shrinking `Runner` to ~130 lines while keeping its public API backward-compatible.
-- **Error Module Organization:** Extracted `TraceTelemetry` to `lib/state_graph/trace_telemetry.rb` and organized error classes under `lib/state_graph/errors/{execution,adapter,validation,checkpoint}.rb` with `lib/state_graph/errors.rb` as the barrel file.
-- **Deep Immutability:** Extended `Collection.deep_freeze` to recurse into `Data.define` member values and froze normalized strings on `Message`, `Thinking`, `ToolCall`, and checkpoint IDs.
+- **Runner & Error Internal Organization:** Extracted `# @api private` execution collaborators (`ObserverDispatcher`, `StepExecutor`, `CheckpointSession`) and organized `TraceTelemetry` and error definitions under `lib/state_graph/errors/{execution,adapter,validation,checkpoint}.rb` while keeping public `StateGraph::*` constants and `Runner` APIs backward-compatible.
+- **Value-Object Immutability & Appended Members:** Extended `Collection.deep_freeze` to handle `Set`, `Struct`, cyclic references, and `Data.define` subclasses overriding `#to_h`; switched `Time` serialization to non-mutating `.getutc`; and appended optional checkpoint/interrupt members to `Context` and `RunResult` (backward-compatible for keyword calls and keyword pattern matching).
 
 ## [0.1.0] - 2026-12-22
 
@@ -31,5 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **RBS Type Signatures:** Complete `sig/` signatures verified by Steep and packaged inside the gem.
 - **OSS Release & Compatibility:** MIT-licensed zero-dependency RubyGems package tested across Ruby 3.3, 3.4, and 4.0, with runnable offline Draft/Critic and ReAct examples in README.md.
 
-[Unreleased]: https://github.com/JakeKaad/state_graph/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/JakeKaad/state_graph/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/JakeKaad/state_graph/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/JakeKaad/state_graph/releases/tag/v0.1.0

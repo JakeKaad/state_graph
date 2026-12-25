@@ -46,6 +46,7 @@ module StateGraph
       def built_in_types
         {
           "State" => StateGraph::State,
+          "Prompt" => StateGraph::Prompt,
           "Message" => StateGraph::Message,
           "ToolCall" => StateGraph::ToolCall,
           "Thinking" => StateGraph::Thinking,

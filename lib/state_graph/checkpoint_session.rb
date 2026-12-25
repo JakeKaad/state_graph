@@ -11,6 +11,7 @@ module StateGraph
       validate_checkpointer!(checkpointer)
       @graph = graph
       @checkpointer = checkpointer
+      @accepts_expected_parent_id = compute_accepts_expected_parent_id(checkpointer)
       freeze
     end
 
@@ -33,6 +34,47 @@ module StateGraph
       normalized_thread_id = thread_id.nil? ? nil : validate_thread_id!(thread_id)
       normalized_checkpoint_id = checkpoint_id.nil? ? nil : validate_checkpoint_id!(checkpoint_id)
       [ normalized_thread_id, normalized_checkpoint_id ]
+    end
+
+    def validate_resume_options!(thread_id:, checkpoint_id:)
+      raise ConfigurationError, "Runner#resume requires a checkpointer" if checkpointer.nil?
+
+      normalized_thread_id = validate_thread_id!(thread_id)
+      normalized_checkpoint_id = checkpoint_id.nil? ? nil : validate_checkpoint_id!(checkpoint_id)
+      [ normalized_thread_id, normalized_checkpoint_id ]
+    end
+
+    def resolve_resume(thread_id:, checkpoint_id:)
+      latest = fetch_latest_checkpoint(thread_id)
+      if latest.nil?
+        raise CheckpointNotFoundError.new(thread_id: thread_id, checkpoint_id: checkpoint_id) unless checkpoint_id.nil?
+
+        raise CheckpointError.new("Cannot resume thread '#{thread_id}': no checkpoints exist", thread_id: thread_id)
+      end
+
+      if !checkpoint_id.nil? && latest.checkpoint_id != checkpoint_id
+        existing = fetch_checkpoint(thread_id, checkpoint_id)
+        raise CheckpointNotFoundError.new(thread_id: thread_id, checkpoint_id: checkpoint_id) if existing.nil?
+
+        raise CheckpointConflictError.new(
+          "Stale resume on thread '#{thread_id}': expected head checkpoint '#{checkpoint_id}', got '#{latest.checkpoint_id}'",
+          thread_id: thread_id,
+          checkpoint_id: checkpoint_id,
+          state: latest.state
+        )
+      end
+
+      unless latest.interrupted?
+        raise CheckpointError.new(
+          "Cannot resume thread '#{thread_id}': latest checkpoint '#{latest.checkpoint_id}' is not interrupted",
+          thread_id: thread_id,
+          checkpoint_id: latest.checkpoint_id,
+          state: latest.state
+        )
+      end
+
+      validate_resume_node!(latest.next_node, thread_id: thread_id, checkpoint_id: latest.checkpoint_id, state: latest.state)
+      [ latest.state, latest.next_node, latest.checkpoint_id, latest.interrupt_payload, latest.interrupt_frame, true ]
     end
 
     def resolve_start(initial_state:, thread_id:, checkpoint_id:)
@@ -68,7 +110,44 @@ module StateGraph
         node_name: node_name,
         next_node: next_node,
         state: state,
-        metadata: trace_step.metadata.merge(step_number: step_number)
+        metadata: trace_step.metadata.merge(step_number: step_number),
+        interrupted: false
+      )
+      persist_checkpoint(
+        checkpoint,
+        parent_id: parent_id,
+        enforce_head_cas: enforce_head_cas,
+        state: state,
+        trace: trace
+      ).checkpoint_id
+    end
+
+    def record_interrupt(
+      thread_id:,
+      parent_id:,
+      node_name:,
+      state:,
+      payload:,
+      trace_step:,
+      step_number:,
+      trace:,
+      frame: nil,
+      enforce_head_cas: true
+    )
+      return parent_id if checkpointer.nil? || thread_id.nil?
+
+      # @type var base_meta: Hash[Symbol | String, untyped]
+      base_meta = trace_step ? trace_step.metadata.except(:interrupt_payload) : {}
+      checkpoint = Checkpoint.new(
+        thread_id: thread_id,
+        parent_id: parent_id,
+        node_name: node_name,
+        next_node: node_name,
+        state: state,
+        metadata: base_meta.merge(step_number: step_number),
+        interrupted: true,
+        interrupt_payload: payload,
+        interrupt_frame: frame
       )
       persist_checkpoint(
         checkpoint,
@@ -81,7 +160,7 @@ module StateGraph
 
     private
 
-    attr_reader :graph, :checkpointer
+    attr_reader :graph, :checkpointer, :accepts_expected_parent_id
 
     def validate_checkpointer!(checkpointer)
       return if checkpointer.nil?
@@ -124,6 +203,16 @@ module StateGraph
         return [ initial_state, graph.entry.node_name, base.checkpoint_id, false ]
       end
 
+      if base.interrupted? && initial_state.equal?(UNSET)
+        raise CheckpointError.new(
+          "Checkpoint '#{base.checkpoint_id}' on thread '#{thread_id}' is interrupted; " \
+          "call Runner#resume(thread_id:, input:) to continue, or pass initial_state to fork",
+          thread_id: thread_id,
+          checkpoint_id: base.checkpoint_id,
+          state: base.state
+        )
+      end
+
       resolved_state = initial_state.equal?(UNSET) ? base.state : initial_state
       validate_resume_node!(base.next_node, thread_id: thread_id, checkpoint_id: base.checkpoint_id, state: resolved_state)
       [ resolved_state, base.next_node, base.checkpoint_id, false ]
@@ -141,6 +230,16 @@ module StateGraph
         return [ latest.state, Graph::FINISH, latest.checkpoint_id, true ] if initial_state.equal?(UNSET)
 
         return [ initial_state, graph.entry.node_name, latest.checkpoint_id, true ]
+      end
+
+      if latest.interrupted?
+        raise CheckpointError.new(
+          "Thread '#{thread_id}' is interrupted at checkpoint '#{latest.checkpoint_id}'; " \
+          "call Runner#resume(thread_id:, input:) to continue (or pass checkpoint_id: with initial_state to fork)",
+          thread_id: thread_id,
+          checkpoint_id: latest.checkpoint_id,
+          state: latest.state
+        )
       end
 
       unless initial_state.equal?(UNSET)
@@ -167,7 +266,7 @@ module StateGraph
 
     def fetch_checkpoint(thread_id, checkpoint_id)
       checkpointer.fetch(thread_id: thread_id, checkpoint_id: checkpoint_id)
-    rescue CheckpointError
+    rescue ConfigurationError, CheckpointError
       raise
     rescue StandardError => e
       raise CheckpointError.new(
@@ -180,7 +279,7 @@ module StateGraph
 
     def fetch_latest_checkpoint(thread_id)
       checkpointer.latest(thread_id: thread_id)
-    rescue CheckpointError
+    rescue ConfigurationError, CheckpointError
       raise
     rescue StandardError => e
       raise CheckpointError.new(
@@ -191,11 +290,13 @@ module StateGraph
     end
 
     def persist_checkpoint(checkpoint, parent_id:, enforce_head_cas:, state:, trace:)
-      if enforce_head_cas && accepts_expected_parent_id?
+      if enforce_head_cas && accepts_expected_parent_id
         checkpointer.public_send(:save, checkpoint, expected_parent_id: parent_id)
       else
         checkpointer.save(checkpoint)
       end
+    rescue ConfigurationError
+      raise
     rescue CheckpointError => e
       enriched = e.with_context(state: state, trace: trace)
       raise enriched, enriched.message, e.backtrace, cause: e.cause_error || e.cause
@@ -210,7 +311,9 @@ module StateGraph
       )
     end
 
-    def accepts_expected_parent_id?
+    def compute_accepts_expected_parent_id(checkpointer)
+      return false if checkpointer.nil?
+
       checkpointer.method(:save).parameters.any? do |type, name|
         type == :keyrest || ((type == :key || type == :keyreq) && name == :expected_parent_id)
       end

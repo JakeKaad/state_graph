@@ -15,6 +15,7 @@ Build explicit, immutable, testable AI workflows in idiomatic Ruby—no metaclas
 - [Runnable Example: ReAct Tool-Calling Loop & Reasoning Signatures](#runnable-example-react-tool-calling-loop--reasoning-signatures)
 - [Adapters](#adapters)
 - [Checkpointing & Time-Travel History](#checkpointing--time-travel-history)
+- [Human-in-the-Loop Interrupts & Resume](#human-in-the-loop-interrupts--resume)
 - [Hooks, Observers & Error Telemetry](#hooks-observers--error-telemetry)
 - [RBS / Steep Type Checking](#rbs--steep-type-checking)
 - [Development](#development)
@@ -25,6 +26,7 @@ Build explicit, immutable, testable AI workflows in idiomatic Ruby—no metaclas
 - **Zero forced DSL:** State can be any immutable value object (`Data.define`), nodes are plain `#call(state)` or `#call(state, context:)` callables, and routers are static keys or `#call(state)` callables.
 - **Schema validation with reflection retries:** `StateGraph::StructuredNode` pairs any JSON Schema `Hash` with a consumer parser callable and feeds validation errors back to the model up to `max_retries`.
 - **Cyclic workflows & ReAct loops:** First-class `targets:` maps, `StateGraph::State`, `Agent`, `Tool`, `ToolNode`, `ToolsCondition`, and `Thinking` signature preservation across turns.
+- **Durable checkpointing & human-in-the-loop interrupts:** Pluggable `MemorySaver`, `Postgres`, and `Redis` checkpointers with time-travel history plus native `StateGraph.interrupt(payload)` and `Runner#resume(thread_id:, input:)`.
 - **Simple, uniform adapter contract:** Subclass `StateGraph::Adapters::Base` and implement three focused hooks (`prepare_call`, `perform_call`, `normalize_response`)—or pass any duck-typed object responding to `#complete(Request) -> Response`.
 - **Zero framework lock-in:** Pure Ruby with zero runtime dependencies; `ruby_llm` (`~> 2.0`), `pg`, and `redis` are optional and loaded lazily only when invoked.
 
@@ -35,7 +37,7 @@ Build explicit, immutable, testable AI workflows in idiomatic Ruby—no metaclas
 Add `state_graph` to your `Gemfile`:
 
 ```ruby
-gem "state_graph", "~> 0.1"
+gem "state_graph", "~> 0.2"
 
 # Optional: only needed if using StateGraph::Adapters::RubyLLM
 gem "ruby_llm", "~> 2.0", require: false
@@ -423,35 +425,106 @@ Each base class standardizes initialization (`initialize(adapter:)`) and output 
 
 ## Checkpointing & Time-Travel History
 
-Pass any `StateGraph::Checkpointers::Base` subclass (or 4-method duck type implementing `#save`, `#latest`, `#fetch`, and `#history`) to `Runner.new(graph:, checkpointer:)` to persist immutable, `parent_id`-linked `StateGraph::Checkpoint` snapshots after every completed, routed step:
+Pass any `StateGraph::Checkpointers::Base` subclass (or 4-method duck type implementing `#save(checkpoint, expected_parent_id: ...)`, `#latest(thread_id:)`, `#fetch(thread_id:, checkpoint_id:)`, and `#history(thread_id:, limit: nil)`) to `Runner.new(graph:, checkpointer:)` to persist immutable, `parent_id`-linked `StateGraph::Checkpoint` snapshots (`thread_id`, `checkpoint_id`, `parent_id`, `node_name`, `next_node`, `state`, `metadata`, `created_at`, `#finished?`, `#interrupted?`, `#interrupt_payload`):
 
 ```ruby
+require "state_graph"
+
+Counter = Data.define(:count)
+graph = StateGraph::Graph.new(
+  entry: :step_a,
+  nodes: {
+    step_a: ->(s) { Counter.new(count: s.count + 1) },
+    step_b: ->(s) { Counter.new(count: s.count * 10) }
+  },
+  edges: { step_a: :step_b, step_b: StateGraph::FINISH }
+)
+
 checkpointer = StateGraph::Checkpointers::MemorySaver.new # alias: Checkpointers::Memory
 runner = StateGraph::Runner.new(graph: graph, checkpointer: checkpointer)
 
-# Initial run on a logical thread
-result = runner.call(initial_state, thread_id: "flow-42")
+# Run on a durable workflow or conversation thread_id
+result = runner.call(Counter.new(count: 1), thread_id: "flow-42")
+puts result.state.count             # => 20
 
-# Inspect chronological history (oldest -> newest)
-history = runner.history(thread_id: "flow-42")
+# Inspect chronological Checkpoint history (oldest -> newest; accepts optional limit:)
+history = runner.history(thread_id: "flow-42", limit: 10)
 first_cp = history.first
+puts first_cp.finished?             # => false
 
-# Resume from latest checkpoint after a node/routing failure
-runner.call(thread_id: "flow-42")
-
-# Time-travel fork from any historical checkpoint (optional state override)
-runner.call(edited_state, thread_id: "flow-42", checkpoint_id: first_cp.checkpoint_id)
+# Time-travel fork from first_cp (re-runs from first_cp.next_node with optional state override)
+forked = runner.call(Counter.new(count: 5), thread_id: "flow-42", checkpoint_id: first_cp.checkpoint_id)
+puts forked.state.count             # => 50
 ```
 
-- **Resume safety & optimistic concurrency:** Omitting `initial_state` resumes an unfinished thread from `latest.next_node` (or returns an idempotent completed `RunResult` if already finished). Passing `initial_state` on a finished thread starts a new turn chained to `latest.checkpoint_id`; passing `initial_state` on an unfinished thread without `checkpoint_id:` raises `ConfigurationError`. Linear writes enforce atomic head compare-and-swap and raise `CheckpointConflictError` if another worker advances the thread concurrently.
+- **Resume safety & optimistic concurrency:** On a failed/mid-flight (non-interrupted) thread, omitting `initial_state` resumes from `latest.next_node`, whereas passing `initial_state` without `checkpoint_id:` raises `ConfigurationError`. Interrupted threads require `Runner#resume` and raise `CheckpointError` on `Runner#call` unless forking with both `checkpoint_id:` and `initial_state`. On a finished thread, omitting `initial_state` returns an idempotent completed `RunResult` (`trace: []`), while passing `initial_state` starts a new turn chained to `latest.checkpoint_id`. Linear writes enforce atomic head compare-and-swap (enabled automatically when `#save` / `#write_checkpoint` accepts `expected_parent_id:`) and raise `CheckpointConflictError` if another worker advances the thread concurrently.
 - **`Checkpointers::MemorySaver` (`Memory`):** Thread-safe (`Mutex`) in-memory store for unit tests, local dev, and single-process scripts (not shared across pods/processes).
-- **`Checkpointers::Postgres`:** Durable multi-pod Kubernetes backend backed by `JSONB` + `BIGSERIAL` ordering and advisory-lock head CAS. Accepts `pool:` (including `ActiveRecord::Base.connection_pool` or `connection_pool`), `connection:`, or `url:` (lazy `require "pg"`). Host apps own migrations—run `bin/rails generate state_graph:postgres` in Rails or use `Checkpointers::Postgres.schema_sql` for non-Rails migration tools (no runtime DDL is ever executed). Call `#close` when finished with unpooled `url:` connections.
-- **`Checkpointers::Redis`:** Fast multi-pod backend using Cluster-safe percent-encoded `{thread_id}` hash tags, atomic Lua scripts, and optional `ttl:`. Accepts `pool:`, `client:`, or `url:` (lazy `require "redis"`). **Operational note:** configure Redis with `maxmemory-policy noeviction` for durable checkpoint retention so `:order` and `:items` keys cannot be evicted independently.
-- **OO JSON Serialization:** `State`, `Message`, `ToolCall`, `Thinking`, and `Usage` implement ActiveSupport-compatible `#as_json(_options = nil, encoder: nil)`, `#to_json(*args)`, and `.from_h(hash, decoder: nil)`. `Checkpointers::JsonSerializer` dispatches safely against an explicit allowlist (zero `Marshal.load` or dynamic `const_get`); register custom `Data.define` structs or `#as_json`/`.from_h` classes via `JsonSerializer.new(types: [ MyState ])`.
+- **`Checkpointers::Postgres`:** Durable multi-pod Kubernetes backend backed by `JSONB` + `BIGSERIAL` ordering and transactional two-statement advisory-lock head CAS. Accepts `pool:` (including `ActiveRecord::Base.connection_pool` or `connection_pool`), `connection:`, or `url:` (lazy `require "pg"`), plus optional `table_name:` (default `"state_graph_checkpoints"`) and `serializer:`. Host apps own migrations—run `bin/rails generate state_graph:postgres` (supports `--table-name`) in Rails or use `Checkpointers::Postgres.schema_sql(table_name:)` elsewhere (no runtime DDL is ever executed). Call `#close` when finished with unpooled `url:` connections (borrowed `connection:` objects are never closed).
+- **`Checkpointers::Redis`:** Fast multi-pod backend using Cluster-safe percent-encoded `{thread_id}` hash tags, atomic Lua scripts, and optional `ttl:` (positive `Integer` seconds; call `.to_i` on `ActiveSupport::Duration`), `key_prefix:` (default `"state_graph:checkpoints"`), and `serializer:`. Accepts `pool:`, `client:`, or `url:` (lazy `require "redis"`); call `#close` for unpooled `url:` clients. **Operational note:** configure Redis with `maxmemory-policy noeviction` for durable checkpoint retention so `:order` and `:items` keys cannot be evicted independently.
+- **OO JSON Serialization:** `State`, `Prompt`, `Message`, `ToolCall`, `Thinking`, and `Usage` work out of the box and implement ActiveSupport-compatible `#as_json(options = nil, encoder: nil, **kwargs)`, `#to_json(*args)`, and `.from_h(hash, decoder: nil)`. `Checkpointers::JsonSerializer` dispatches safely against an explicit allowlist (zero `Marshal.load` or dynamic `const_get`); when persisting custom `Data.define` structs or `#as_json`/`.from_h` classes to `Postgres` or `Redis`, pass `serializer: StateGraph::Checkpointers::JsonSerializer.new(types: [ ReviewState ])`.
+
+## Human-in-the-Loop Interrupts & Resume
+
+Call `StateGraph.interrupt(payload)` inside any node (or inside a `ToolNode` tool) to pause execution before a side effect runs. When a checkpointer and `thread_id:` are active, `Runner` persists an interrupted checkpoint (without marking the step `:failed`), notifies observers with a `TraceStep(status: :interrupted)`, and returns a `RunResult` with `interrupted? == true`, `interrupt_payload`, and `checkpoint_id`.
+
+```ruby
+require "state_graph"
+
+ReviewState = Data.define(:topic, :draft, :approved)
+
+draft_node = ->(state) { state.with(draft: "Launch update for #{state.topic}") }
+
+human_review = lambda do |state, context:|
+  StateGraph.interrupt(draft: state.draft) unless context.resumed?
+
+  case context.resume_value
+  in { action: :approve }
+    state.with(approved: true)
+  in { action: :edit, draft: revised }
+    state.with(draft: revised, approved: true)
+  in { action: :cancel }
+    state.with(approved: false)
+  end
+end
+
+publish_node = ->(state) { state }
+
+graph = StateGraph::Graph.new(
+  entry: :draft,
+  nodes: { draft: draft_node, human_review: human_review, publish: publish_node },
+  edges: {
+    draft: :human_review,
+    human_review: ->(state) { state.approved ? :publish : StateGraph::FINISH },
+    publish: StateGraph::FINISH
+  }
+)
+
+checkpointer = StateGraph::Checkpointers::MemorySaver.new
+runner = StateGraph::Runner.new(graph: graph, checkpointer: checkpointer)
+
+paused = runner.call(ReviewState.new(topic: "v0.2.0", draft: nil, approved: false), thread_id: "post-1")
+puts paused.interrupted?       # => true
+puts paused.interrupt_payload  # => { draft: "Launch update for v0.2.0" }
+
+resumed = runner.resume(
+  thread_id: "post-1",
+  checkpoint_id: paused.checkpoint_id,
+  input: { action: :edit, draft: "Revised launch update for v0.2.0" }
+)
+puts resumed.completed?        # => true
+puts resumed.state.draft       # => "Revised launch update for v0.2.0"
+puts resumed.state.approved    # => true
+```
+
+- **Durable replay & side-effect placement:** Because pauses can resume hours later in another process or pod, `Runner#resume` replays the interrupted node from the top rather than holding an in-memory Fiber. Place paid LLM calls or external mutations either in a preceding node or after the `unless context.resumed?` guard.
+- **`ToolNode` tools & multi-call batches:** `StateGraph::Tool` blocks accept `(args, context:)` and `ToolNode` never catches `StateGraph::InterruptSignal` (even with `handle_tool_errors: true`). When an assistant turn emits multiple `tool_calls`, `ToolNode` caches already-completed tool results across the pause, delivers `context.resumed? == true` **only** to the interrupting `tool_call.id`, and resets `context` before any subsequent tool call in the batch so approvals never leak across calls.
+- **Falsy inputs & multi-interrupt isolation:** Check `context.resumed?` (not truthiness of `context.resume_value`) so resuming with `false` or `nil` (`input:` defaults to `nil`, and `StateGraph.interrupt(payload = nil)` defaults `payload` to `nil`) never re-interrupts. `context.interrupt_payload` holds the original frozen payload shown to the human, and all resume fields reset automatically before downstream nodes execute.
+- **Stale-resume protection & job retries:** `Runner#resume(thread_id:, input: nil, checkpoint_id: nil, metadata: {}, raise_on_error: true)` resumes the latest interrupted checkpoint on `thread_id`; passing `checkpoint_id:` verifies the thread head has not advanced (`CheckpointConflictError` if stale, `CheckpointNotFoundError` if missing). If a downstream node fails after the interrupted node completes in the same `resume` call, subsequent retries should dispatch `latest.interrupted? ? runner.resume(...) : runner.call(thread_id:)`.
+- **Control-flow signal & `around_step` semantics:** `StateGraph::InterruptSignal` inherits directly from `StandardError` (not `StateGraph::Error`) so `rescue StateGraph::Error` blocks never swallow pauses. Avoid swallowing `InterruptSignal` in bare `rescue` / `rescue StandardError` blocks inside nodes, tools, or `around_step` hooks—custom error-reporting hooks should `raise if e.is_a?(StateGraph::InterruptSignal)`. Calling `StateGraph.interrupt` inside an edge router raises `RoutingError`.
 
 ## Hooks, Observers & Error Telemetry
 
-`StateGraph::Runner` accepts optional `around_step:` callables (`#call(context, state, &step)`) that wrap node execution in onion order—compatible with tracing helpers such as OpenTelemetry's `tracer.in_span`—while keeping post-step `observers` isolated via `on_observer_error`:
+`StateGraph::Runner` accepts optional `around_step:` callables (`#call(context, state, &step)`) that wrap node execution in onion order—compatible with tracing helpers such as OpenTelemetry's `tracer.in_span`—while keeping post-step `observers` isolated via `on_observer_error`. Each `TraceStep` carries `status` of `:completed`, `:interrupted`, or `:failed`:
 
 ```ruby
 span_hook = ->(context, _state, &step) { tracer.in_span("state_graph.#{context.node_name}", &step) }
@@ -477,11 +550,11 @@ All runtime errors inherit from `StateGraph::Error`:
 | `NodeExecutionError` | Node raises during execution (original exception on `#cause`) | `node_name`, `step_number`, `state`, `trace`, `total_usage`, `total_duration_ms`, `thinking` |
 | `RoutingError` | Outgoing edge raises after node completes (original on `#cause`) | `node_name`, `step_number`, `state` (post-node), `trace`, `total_usage`, `total_duration_ms`, `thinking` |
 | `MaxStepsExceededError` | Execution exceeds `Graph#max_steps` | `max_steps`, `trace`, `total_usage`, `total_duration_ms`, `thinking` |
-| `CheckpointError` | Checkpointer persistence, lookup, serialization, or topology-mismatch failure | `thread_id`, `checkpoint_id`, `state`, `trace`, `cause_error`, `total_usage`, `total_duration_ms`, `thinking` |
+| `CheckpointError` | Checkpointer persistence, lookup, serialization, invalid resume state, or topology mismatch | `thread_id`, `checkpoint_id`, `state`, `trace`, `cause_error`, `total_usage`, `total_duration_ms`, `thinking` |
 | `CheckpointNotFoundError` | Requested `checkpoint_id` does not exist for `thread_id` | Inherits `CheckpointError` |
-| `CheckpointConflictError` | Concurrent writer advanced a thread's head checkpoint during linear save | Inherits `CheckpointError` |
+| `CheckpointConflictError` | Thread head checkpoint already advanced during linear save or stale `Runner#resume` | Inherits `CheckpointError` |
 
-Pass `raise_on_error: false` to `Runner#call` to receive a failed `StateGraph::RunResult` (`result.failed? == true`, `result.error`, `result.state`, `result.trace`, `result.total_usage`) instead of raising.
+Pass `raise_on_error: false` to `Runner#call` or `Runner#resume` to receive a failed `StateGraph::RunResult` (`result.failed? == true`, `result.error`, `result.state`, `result.trace`, `result.total_usage`) instead of raising runtime execution or checkpoint errors (`ConfigurationError` always raises eagerly). Note that `StateGraph::InterruptSignal` inherits directly from `StandardError` (not `StateGraph::Error`) because it is an internal HITL control-flow signal (`#payload`), not a failure.
 
 ## RBS / Steep Type Checking
 

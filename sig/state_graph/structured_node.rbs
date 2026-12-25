@@ -11,7 +11,7 @@ module StateGraph
       state_updater: untyped,
       ?max_retries: Integer,
       ?cache: bool,
-      ?temperature: Float?,
+      ?temperature: (Float | Integer)?,
       ?max_output_tokens: Integer?,
       ?capture_raw: bool
     ) -> void
@@ -27,7 +27,7 @@ module StateGraph
     attr_reader state_updater: untyped
     attr_reader max_retries: Integer
     attr_reader cache: bool
-    attr_reader temperature: Float?
+    attr_reader temperature: (Float | Integer)?
     attr_reader max_output_tokens: Integer?
     attr_reader capture_raw: bool
 

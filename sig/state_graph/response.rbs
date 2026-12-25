@@ -5,6 +5,8 @@ module StateGraph
     attr_reader cache_read_tokens: Integer
     attr_reader cache_write_tokens: Integer
 
+    def self.members: () -> Array[Symbol]
+
     def self.new: (
       ?input_tokens: Integer,
       ?output_tokens: Integer,
@@ -38,10 +40,12 @@ module StateGraph
     attr_reader tool_calls: Array[ToolCall]
     attr_reader thinking: Thinking?
 
+    def self.members: () -> Array[Symbol]
+
     def self.new: (
       content: untyped,
       ?parsed: Hash[untyped, untyped]?,
-      ?model: String?,
+      ?model: (String | Symbol)?,
       ?usage: Usage?,
       ?duration_ms: Integer,
       ?raw: untyped,
@@ -54,7 +58,7 @@ module StateGraph
     def initialize: (
       content: untyped,
       ?parsed: Hash[untyped, untyped]?,
-      ?model: String?,
+      ?model: (String | Symbol)?,
       ?usage: Usage?,
       ?duration_ms: Integer,
       ?raw: untyped,

@@ -8,6 +8,7 @@ Gem::Specification.new do |spec|
 
   spec.summary = "Pure-Ruby, zero-DSL state graph orchestration for structured LLM and deterministic workflows"
   spec.description = "Lightweight, zero-dependency Ruby state graph execution engine featuring immutable state, " \
+                     "durable checkpointing (MemorySaver, Postgres, Redis), native human-in-the-loop interrupt/resume, " \
                      "conditional routing with Mermaid export, schema-validated reflection retries, " \
                      "ReAct tool calling with provider reasoning signatures, and RBS type signatures."
   spec.homepage = "https://github.com/JakeKaad/state_graph"

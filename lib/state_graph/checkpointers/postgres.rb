@@ -69,6 +69,7 @@ module StateGraph
         serializer: JsonSerializer.new
       )
         @connection, @pool = resolve_connection_source!(connection: connection, pool: pool, url: url)
+        @owns_connection = !url.nil?
         @connection_mutex = @pool.nil? ? Mutex.new : nil
         @table_name = self.class.validate_table_name!(table_name)
         @quoted_table_name = self.class.quote_table_name(@table_name)
@@ -77,7 +78,7 @@ module StateGraph
       end
 
       def close
-        return nil if !pool.nil? || connection.nil?
+        return nil if !owns_connection || !pool.nil? || connection.nil?
 
         close_proc = -> { unwrap_raw_connection(connection) { |raw| raw.close if raw.respond_to?(:close) } }
         connection_mutex ? connection_mutex.synchronize(&close_proc) : close_proc.call
@@ -131,7 +132,7 @@ module StateGraph
 
       private
 
-      attr_reader :connection, :pool, :connection_mutex, :table_name, :quoted_table_name, :serializer
+      attr_reader :connection, :pool, :owns_connection, :connection_mutex, :table_name, :quoted_table_name, :serializer
 
       def insert_checkpoint!(checkpoint, params:, expected_parent_id:)
         if expected_parent_id.equal?(UNSET_PARENT)
@@ -141,15 +142,7 @@ module StateGraph
                 "VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10)"
           exec_query(sql, params)
         else
-          sql = "WITH _lock AS (SELECT pg_advisory_xact_lock(hashtext('state_graph:' || $1))) " \
-                "INSERT INTO #{quoted_table_name} " \
-                "(thread_id, checkpoint_id, parent_id, node_name, node_name_type, " \
-                "next_node, next_node_type, state, metadata, created_at_unix_ns) " \
-                "SELECT $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10 FROM _lock " \
-                "WHERE (SELECT checkpoint_id FROM #{quoted_table_name} " \
-                "WHERE thread_id = $1 ORDER BY seq DESC LIMIT 1) IS NOT DISTINCT FROM $11 " \
-                "RETURNING checkpoint_id"
-          rows = exec_query(sql, params + [ expected_parent_id ])
+          rows = insert_with_advisory_lock(checkpoint, params: params, expected_parent_id: expected_parent_id)
           if rows.empty?
             raise CheckpointConflictError.new(
               "Concurrent checkpoint conflict on thread '#{checkpoint.thread_id}'",
@@ -170,15 +163,60 @@ module StateGraph
         )
       end
 
-      def exec_query(sql, params)
+      # Uses two separate SQL statements inside a transaction/savepoint so READ COMMITTED
+      # acquires a fresh post-lock MVCC snapshot before checking the thread head checkpoint.
+      def insert_with_advisory_lock(checkpoint, params:, expected_parent_id:)
+        lock_sql = "SELECT pg_advisory_xact_lock(hashtext('state_graph'), hashtext($1))"
+        cas_sql = "INSERT INTO #{quoted_table_name} " \
+                  "(thread_id, checkpoint_id, parent_id, node_name, node_name_type, " \
+                  "next_node, next_node_type, state, metadata, created_at_unix_ns) " \
+                  "SELECT $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10 " \
+                  "WHERE EXISTS (SELECT 1 FROM #{quoted_table_name} WHERE thread_id = $1 AND checkpoint_id = $2) " \
+                  "OR (SELECT checkpoint_id FROM #{quoted_table_name} " \
+                  "WHERE thread_id = $1 ORDER BY seq DESC LIMIT 1) IS NOT DISTINCT FROM $11 " \
+                  "RETURNING checkpoint_id"
+        # @type var empty_params: Array[untyped]
+        empty_params = []
+
         with_connection do |raw_conn|
-          result = raw_conn.exec_params(sql, params)
+          ambient = raw_conn.respond_to?(:transaction_status) && [ 1, 2 ].include?(raw_conn.transaction_status)
+          exec_on_connection(raw_conn, ambient ? "SAVEPOINT state_graph_cas" : "BEGIN", empty_params)
           begin
-            result.to_a
-          ensure
-            result.clear if !result.is_a?(Array) && result.respond_to?(:clear)
+            exec_on_connection(raw_conn, lock_sql, [ checkpoint.thread_id ])
+            rows = exec_on_connection(raw_conn, cas_sql, params + [ expected_parent_id ])
+            exec_on_connection(raw_conn, ambient ? "RELEASE SAVEPOINT state_graph_cas" : "COMMIT", empty_params)
+            rows
+          rescue StandardError
+            rollback_cas_transaction(raw_conn, ambient: ambient)
+            raise
           end
         end
+      end
+
+      def rollback_cas_transaction(raw_conn, ambient:)
+        # @type var empty_params: Array[untyped]
+        empty_params = []
+        if ambient
+          exec_on_connection(raw_conn, "ROLLBACK TO SAVEPOINT state_graph_cas", empty_params)
+          exec_on_connection(raw_conn, "RELEASE SAVEPOINT state_graph_cas", empty_params)
+        else
+          exec_on_connection(raw_conn, "ROLLBACK", empty_params)
+        end
+      rescue StandardError
+        nil
+      end
+
+      def exec_on_connection(raw_conn, sql, params)
+        result = raw_conn.exec_params(sql, params)
+        begin
+          result.to_a
+        ensure
+          result.clear if !result.is_a?(Array) && result.respond_to?(:clear)
+        end
+      end
+
+      def exec_query(sql, params)
+        with_connection { |raw_conn| exec_on_connection(raw_conn, sql, params) }
       end
 
       def resolve_connection_source!(connection:, pool:, url:)

@@ -19,12 +19,14 @@ RSpec.describe StateGraph::Checkpointers::Postgres do
       const_set(:DUPLICATE_ERROR, dup_error)
 
       attr_reader :executed_sql, :rows, :closed
+      attr_accessor :transaction_status
 
-      def initialize(parse_jsonb: false)
+      def initialize(parse_jsonb: false, transaction_status: 0)
         @rows = []
         @seq = 0
         @executed_sql = []
         @parse_jsonb = parse_jsonb
+        @transaction_status = transaction_status
         @closed = false
       end
 
@@ -34,6 +36,7 @@ RSpec.describe StateGraph::Checkpointers::Postgres do
 
       def exec_params(sql, params)
         @executed_sql << [ sql, params ]
+        return [] if %w[BEGIN COMMIT ROLLBACK].include?(sql) || sql.start_with?("SAVEPOINT ", "RELEASE SAVEPOINT ", "ROLLBACK TO SAVEPOINT ", "SELECT pg_advisory_xact_lock")
         return handle_cas_insert(params) if sql.include?("IS NOT DISTINCT FROM $11")
         return handle_insert(params) if sql.start_with?("INSERT INTO")
         return handle_latest(params) if sql.include?("ORDER BY seq DESC LIMIT 1")
@@ -46,6 +49,9 @@ RSpec.describe StateGraph::Checkpointers::Postgres do
       private
 
       def handle_cas_insert(params)
+        exists = @rows.any? { |row| row["thread_id"] == params[0] && row["checkpoint_id"] == params[1] }
+        raise self.class.const_get(:DUPLICATE_ERROR), "duplicate key value violates unique constraint" if exists
+
         head = @rows.select { |row| row["thread_id"] == params[0] }.max_by { |row| row["seq"] }&.dig("checkpoint_id")
         return [] unless head == params[10]
 
@@ -127,7 +133,7 @@ RSpec.describe StateGraph::Checkpointers::Postgres do
     expect(conn.executed_sql.last.first).to include("state::text AS state, metadata::text AS metadata")
   end
 
-  it "supports ActiveRecord-style connection pools and #close for unpooled connections" do
+  it "supports ActiveRecord-style connection pools and does not close borrowed connections" do
     conn = fake_pg_class.new
     adapter = Struct.new(:raw) { def with_raw_connection; yield(raw); end }.new(conn)
     pool = Struct.new(:adapter) { def with_connection; yield(adapter); end }.new(adapter)
@@ -137,16 +143,28 @@ RSpec.describe StateGraph::Checkpointers::Postgres do
     described_class.new(connection: conn).close
 
     expect(pooled_store.latest(thread_id: "t1")).to eq(cp)
-    expect(conn.closed).to be(true)
+    expect(conn.closed).to be(false)
   end
 
-  it "enforces optimistic head CAS and maps unique violations (23505)" do
+  it "runs advisory-lock CAS as separate statements inside BEGIN/COMMIT and SAVEPOINT when ambient" do
+    idle_conn = fake_pg_class.new(transaction_status: 0)
+    ambient_conn = fake_pg_class.new(transaction_status: 2)
+    cp = StateGraph::Checkpoint.new(thread_id: "t1", checkpoint_id: "c1", node_name: :a, next_node: :b, state: {})
+    described_class.new(connection: idle_conn).save(cp, expected_parent_id: nil)
+    described_class.new(connection: ambient_conn).save(cp, expected_parent_id: nil)
+
+    expect(idle_conn.executed_sql.map(&:first).first(4)).to include("BEGIN", a_string_including("pg_advisory_xact_lock"), a_string_including("INSERT INTO"), "COMMIT")
+    expect(ambient_conn.executed_sql.map(&:first).first(4)).to include("SAVEPOINT state_graph_cas", a_string_including("pg_advisory_xact_lock"), a_string_including("INSERT INTO"), "RELEASE SAVEPOINT state_graph_cas")
+  end
+
+  it "enforces optimistic head CAS and maps duplicate IDs (23505) to CheckpointError" do
     store = described_class.new(connection: fake_pg_class.new)
     cp1 = StateGraph::Checkpoint.new(thread_id: "t1", checkpoint_id: "c1", node_name: :a, next_node: :b, state: {})
     cp2 = StateGraph::Checkpoint.new(thread_id: "t1", checkpoint_id: "c2", parent_id: nil, node_name: :a, next_node: :b, state: {})
     store.save(cp1, expected_parent_id: nil)
 
     expect { store.save(cp1) }.to raise_error(StateGraph::CheckpointError, /already exists/)
+    expect { store.save(cp1, expected_parent_id: nil) }.to raise_error(StateGraph::CheckpointError, /already exists/)
     expect { store.save(cp2, expected_parent_id: nil) }.to raise_error(StateGraph::CheckpointConflictError)
   end
 

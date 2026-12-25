@@ -8,7 +8,7 @@ module StateGraph
   module Collection
     def self.wrap: (untyped value) -> Array[untyped]
     def self.symbolize_keys: (Hash[untyped, untyped] hash) -> Hash[untyped, untyped]
-    def self.deep_freeze: (untyped value) -> untyped
+    def self.deep_freeze: (untyped value, ?Hash[untyped, untyped]? seen) -> untyped
   end
 
   module Callable
