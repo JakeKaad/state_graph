@@ -20,10 +20,12 @@ module StateGraph
     INTERRUPTED_METADATA_KEY = :__sg_interrupted__
     INTERRUPT_PAYLOAD_METADATA_KEY = :__sg_interrupt_payload__
     INTERRUPT_FRAME_METADATA_KEY = :__sg_interrupt_frame__
+    PENDING_TARGETS_METADATA_KEY = :__sg_pending_targets__
     STRING_INTERRUPT_KEYS = {
       "__sg_interrupted__" => INTERRUPTED_METADATA_KEY,
       "__sg_interrupt_payload__" => INTERRUPT_PAYLOAD_METADATA_KEY,
-      "__sg_interrupt_frame__" => INTERRUPT_FRAME_METADATA_KEY
+      "__sg_interrupt_frame__" => INTERRUPT_FRAME_METADATA_KEY,
+      "__sg_pending_targets__" => PENDING_TARGETS_METADATA_KEY
     }.freeze
     private_constant :STRING_INTERRUPT_KEYS
 
@@ -90,6 +92,10 @@ module StateGraph
     # @api private
     def interrupt_frame
       interrupted? ? metadata[INTERRUPT_FRAME_METADATA_KEY] : nil
+    end
+
+    def pending_targets
+      metadata[PENDING_TARGETS_METADATA_KEY]
     end
 
     def with(interrupted: UNSET, interrupt_payload: UNSET, interrupt_frame: UNSET, **kwargs)

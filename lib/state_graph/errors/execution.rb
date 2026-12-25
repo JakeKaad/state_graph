@@ -54,4 +54,20 @@ module StateGraph
       super(message || "Edge from #{node_name.inspect} failed at step #{step_number}")
     end
   end
+
+  # Raised when parallel fan-in reduction or conflict resolution fails.
+  # Preserves completed branch trace/usage telemetry and the triggering Conflict (when applicable).
+  class ReducerError < Error
+    include TraceTelemetry
+
+    attr_reader :step_number, :state, :trace, :conflict
+
+    def initialize(message = nil, step_number: nil, state: nil, trace: [], conflict: nil)
+      @step_number = step_number
+      @state = state
+      @trace = trace.dup.freeze
+      @conflict = conflict
+      super(message || "Parallel fan-in failed")
+    end
+  end
 end

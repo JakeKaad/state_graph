@@ -1,0 +1,155 @@
+module StateGraph
+  type target = Symbol | String | Send
+  type resolved_target = target | Array[target]
+
+  class Send < Data
+    attr_reader node_name: Symbol | String
+    attr_reader state: untyped
+
+    def self.members: () -> Array[Symbol]
+    def self.new: (node_name: Symbol | String, state: untyped) -> instance
+                | (Symbol | String node_name, untyped state) -> instance
+    def self.[]: (Symbol | String node_name, untyped state) -> instance
+    def self.from_h: (Hash[untyped, untyped] hash, ?decoder: untyped) -> Send
+
+    def initialize: (node_name: Symbol | String, state: untyped) -> void
+    def as_json: (?untyped _options, ?encoder: untyped, **untyped _kwargs) -> Hash[String, untyped]
+    def to_json: (*untyped args) -> String
+
+    private
+
+    def validate_node_name!: (untyped value) -> (Symbol | String)
+  end
+
+  class StreamEvent < Data
+    TYPES: Array[Symbol]
+
+    attr_reader type: Symbol
+    attr_reader step_number: Integer?
+    attr_reader node_name: (Symbol | String)?
+    attr_reader state: untyped
+    attr_reader trace_step: TraceStep?
+    attr_reader data: Hash[Symbol | String, untyped]
+    attr_reader timestamp: Time
+
+    def self.members: () -> Array[Symbol]
+
+    def self.new: (
+      type: Symbol,
+      ?step_number: Integer?,
+      ?node_name: (Symbol | String)?,
+      ?state: untyped,
+      ?trace_step: TraceStep?,
+      ?data: Hash[Symbol | String, untyped],
+      ?timestamp: Time
+    ) -> instance
+
+    def initialize: (
+      type: Symbol,
+      ?step_number: Integer?,
+      ?node_name: (Symbol | String)?,
+      ?state: untyped,
+      ?trace_step: TraceStep?,
+      ?data: Hash[Symbol | String, untyped],
+      ?timestamp: Time
+    ) -> void
+
+    def token?: () -> bool
+    def step_update?: () -> bool
+    def fan_in?: () -> bool
+    def interrupt?: () -> bool
+    def error?: () -> bool
+    def run_complete?: () -> bool
+    def chunk: () -> untyped
+    def result: () -> untyped
+    def error: () -> untyped
+  end
+
+  class Reducer
+    class Write < Data
+      attr_reader branch_index: Integer
+      attr_reader node_name: Symbol | String
+      attr_reader value: untyped
+
+      def self.members: () -> Array[Symbol]
+      def self.new: (branch_index: Integer, node_name: Symbol | String, value: untyped) -> instance
+      def initialize: (branch_index: Integer, node_name: Symbol | String, value: untyped) -> void
+    end
+
+    class Conflict < Data
+      attr_reader key: untyped
+      attr_reader base_value: untyped
+      attr_reader writes: Array[Write]
+      attr_reader step_number: Integer?
+
+      def self.members: () -> Array[Symbol]
+      def self.new: (key: untyped, base_value: untyped, writes: Array[Write], step_number: Integer?) -> instance
+      def initialize: (key: untyped, base_value: untyped, writes: Array[Write], step_number: Integer?) -> void
+    end
+
+    class Branch < Data
+      attr_reader branch_index: Integer
+      attr_reader node_name: Symbol | String
+      attr_reader input: untyped
+      attr_reader output: untyped
+
+      def self.members: () -> Array[Symbol]
+      def self.new: (branch_index: Integer, node_name: Symbol | String, input: untyped, output: untyped) -> instance
+      def initialize: (branch_index: Integer, node_name: Symbol | String, input: untyped, output: untyped) -> void
+    end
+
+    class PendingWrite < Data
+      attr_reader branch: Branch
+      attr_reader key: untyped
+      attr_reader value: untyped
+      attr_reader update: untyped
+
+      def self.members: () -> Array[Symbol]
+      def self.new: (branch: Branch, key: untyped, value: untyped, update: untyped) -> instance
+      def initialize: (branch: Branch, key: untyped, value: untyped, update: untyped) -> void
+    end
+
+    interface _ConflictResolver
+      def call: (Conflict conflict) -> untyped
+    end
+
+    MISSING: Object
+    REPLACE: ^(untyped, untyped) -> untyped
+    APPEND: ^(untyped, untyped) -> Array[untyped]
+    MERGE: ^(untyped, untyped) -> Hash[untyped, untyped]
+    RAISE: ^(Conflict) -> bot
+    LAST_WRITE_WINS: ^(Conflict) -> untyped
+    FIRST_WRITE_WINS: ^(Conflict) -> untyped
+
+    attr_reader fields: Hash[Symbol | String, untyped]
+    attr_reader on_conflict: _ConflictResolver | untyped
+    attr_reader merge: untyped
+
+    def self.coerce: (untyped value) -> Reducer
+
+    def initialize: (?Hash[Symbol | String, untyped] fields, ?on_conflict: _ConflictResolver | untyped, ?merge: untyped) -> void
+    def call: (untyped base_state, Array[Branch] branches, ?step_number: Integer?) -> untyped
+
+    private
+
+    def validate_fields!: (untyped fields) -> Hash[Symbol | String, untyped]
+    def invoke_whole_state_merge: (untyped base_state, Array[Branch] branches, Integer? step_number) -> untyped
+    def collect_writes: (untyped base_state, Array[Branch] branches) -> Hash[untyped, Array[PendingWrite]]
+    def extract_branch_writes: (Branch branch) -> Array[PendingWrite]
+    def diff_hashes: (Branch branch, Hash[untyped, untyped] input, Hash[untyped, untyped] output) -> Array[PendingWrite]
+    def diff_states: (Branch branch, State input, State output) -> Array[PendingWrite]
+    def diff_data: (Branch branch, Data input, Data output) -> Array[PendingWrite]
+    def compute_delta: (untyped previous, untyped value) -> untyped
+    def resolve_writes: (untyped base_state, Hash[untyped, Array[PendingWrite]] grouped, Integer? step_number) -> Hash[untyped, untyped]
+    def resolve_key: (untyped base_state, untyped key, Array[PendingWrite] writes, Integer? step_number) -> untyped
+    def fold_with_reducer: (untyped reducer_fn, untyped base_value, Array[PendingWrite] writes, untyped key, Integer? step_number, untyped base_state) -> untyped
+    def invoke_conflict_hook: (untyped key, untyped base_value, Array[PendingWrite] pending_writes, Integer? step_number, untyped base_state) -> untyped
+    def wrap_errors: [T] (String label, step_number: Integer?, state: untyped, ?conflict: Conflict?) { () -> T } -> T
+    def normalize_key: (untyped key) -> untyped
+    def field_reducer_for: (untyped base_state, untyped key) -> untyped
+    def read_base_value: (untyped base_state, untyped key) -> untyped
+    def apply_resolved: (untyped base_state, Hash[untyped, untyped] resolved, Integer? step_number) -> untyped
+    def apply_to_state: (State base_state, Hash[untyped, untyped] resolved) -> State
+    def apply_to_data: (Data base_state, Hash[untyped, untyped] resolved, Integer? step_number) -> untyped
+  end
+end

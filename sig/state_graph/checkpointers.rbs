@@ -4,6 +4,7 @@ module StateGraph
     INTERRUPTED_METADATA_KEY: Symbol
     INTERRUPT_PAYLOAD_METADATA_KEY: Symbol
     INTERRUPT_FRAME_METADATA_KEY: Symbol
+    PENDING_TARGETS_METADATA_KEY: Symbol
     STRING_INTERRUPT_KEYS: Hash[String, Symbol]
 
     attr_reader thread_id: String
@@ -49,6 +50,7 @@ module StateGraph
     def interrupted?: () -> bool
     def interrupt_payload: () -> untyped
     def interrupt_frame: () -> untyped
+    def pending_targets: () -> untyped
     def with: (?interrupted: untyped, ?interrupt_payload: untyped, ?interrupt_frame: untyped, **untyped kwargs) -> Checkpoint
 
     private

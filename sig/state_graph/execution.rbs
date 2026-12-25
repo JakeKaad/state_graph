@@ -21,7 +21,8 @@ module StateGraph
       ?resume_value: untyped,
       ?interrupt_payload: untyped,
       ?resumed: bool,
-      ?interrupt_frame: untyped
+      ?interrupt_frame: untyped,
+      ?stream_writer: untyped
     ) -> instance
 
     def initialize: (
@@ -32,11 +33,18 @@ module StateGraph
       ?resume_value: untyped,
       ?interrupt_payload: untyped,
       ?resumed: bool,
-      ?interrupt_frame: untyped
+      ?interrupt_frame: untyped,
+      ?stream_writer: untyped
     ) -> void
 
     def resumed?: () -> bool
+    def streaming?: () -> bool
+    def emit_token: (untyped chunk) -> nil
     def with: (?interrupt_frame: untyped, **untyped kwargs) -> Context
+
+    private
+
+    attr_reader stream_writer: untyped
   end
 
   class StepOutput < Data
