@@ -81,8 +81,39 @@ module StateGraph
       call_summaries = []
       error_count = 0
 
+      target_id, cached_by_id = extract_interrupt_progress(context)
+      clean_context = context&.resumed? ? context.with(resumed: false, resume_value: nil, interrupt_payload: nil, interrupt_frame: nil) : context
+      direct_resume_consumed = false
+
       tool_calls.each do |tool_call|
-        message, summary = execute_single_call(tool_call, context)
+        cached = cached_by_id[tool_call.id]
+        if cached
+          message, summary = cached
+          tool_messages << message
+          call_summaries << summary
+          error_count += 1 if summary[:status].to_sym == :error
+          next
+        end
+
+        call_context = resolve_tool_call_context(
+          tool_call_id: tool_call.id,
+          context: context,
+          clean_context: clean_context,
+          target_id: target_id,
+          direct_resume_consumed: direct_resume_consumed
+        )
+        direct_resume_consumed = true if context&.resumed? && target_id.nil? && !direct_resume_consumed
+
+        begin
+          message, summary = execute_single_call(tool_call, call_context)
+        rescue InterruptSignal => signal
+          raise signal.with_frame(
+            tool_call_id: tool_call.id,
+            completed_messages: tool_messages.dup,
+            completed_summaries: call_summaries.dup
+          )
+        end
+
         tool_messages << message
         call_summaries << summary
         error_count += 1 if summary[:status] == :error
@@ -97,6 +128,34 @@ module StateGraph
           error_count: error_count
         }
       )
+    end
+
+    def extract_interrupt_progress(context)
+      # @type var cached: Hash[String, [ Message, Hash[Symbol, untyped] ]]
+      cached = {}
+      return [ nil, cached ] unless context&.resumed? && context.interrupt_frame.is_a?(Hash)
+
+      frame = context.interrupt_frame
+      target_id = frame[:tool_call_id] || frame["tool_call_id"]
+      messages = Collection.wrap(frame[:completed_messages] || frame["completed_messages"])
+      summaries = Collection.wrap(frame[:completed_summaries] || frame["completed_summaries"])
+      messages.each_with_index do |msg, idx|
+        next unless msg.is_a?(Message) && msg.tool_call_id
+        raw_summary = summaries[idx]
+        next unless raw_summary.is_a?(Hash)
+
+        # @type var summary: Hash[Symbol, untyped]
+        summary = Collection.symbolize_keys(raw_summary)
+        cached[msg.tool_call_id] = [ msg, summary.freeze ]
+      end
+      [ target_id, cached ]
+    end
+
+    def resolve_tool_call_context(tool_call_id:, context:, clean_context:, target_id:, direct_resume_consumed:)
+      return context unless context&.resumed?
+      return target_id == tool_call_id ? context : clean_context unless target_id.nil?
+
+      direct_resume_consumed ? clean_context : context
     end
 
     def execute_single_call(tool_call, context)
@@ -148,6 +207,7 @@ module StateGraph
     end
 
     def catch_error?(error)
+      return false if error.is_a?(InterruptSignal)
       return true if error_matcher == true
       return false unless error_matcher.is_a?(Array)
 
