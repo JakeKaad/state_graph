@@ -70,6 +70,23 @@ module StateGraph
     def initialize: (?String? message, node_name: Symbol | String, step_number: Integer, state: untyped, trace: Array[TraceStep]) -> void
   end
 
+  class ReducerError < Error
+    include TraceTelemetry
+
+    attr_reader step_number: Integer?
+    attr_reader state: untyped
+    attr_reader trace: Array[TraceStep]
+    attr_reader conflict: Reducer::Conflict?
+
+    def initialize: (
+      ?String? message,
+      ?step_number: Integer?,
+      ?state: untyped,
+      ?trace: Array[TraceStep],
+      ?conflict: Reducer::Conflict?
+    ) -> void
+  end
+
   class SchemaValidationError < Error
     attr_reader raw_payload: untyped
     attr_reader validation_error: Exception?
