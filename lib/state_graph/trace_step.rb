@@ -27,7 +27,7 @@ module StateGraph
       finished_at: nil
     )
       duration_ms = duration_ms.to_i
-      metadata = metadata.dup.freeze
+      metadata = Collection.deep_freeze(metadata)
       started_at = normalize_timestamp!(started_at, :started_at)
       finished_at = normalize_timestamp!(finished_at, :finished_at)
       super

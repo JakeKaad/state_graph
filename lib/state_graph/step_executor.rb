@@ -14,8 +14,27 @@ module StateGraph
       freeze
     end
 
-    def call(node_name:, state:, step_number:, metadata:, trace:)
-      context = Context.new(step_number: step_number, node_name: node_name, metadata: metadata, trace: trace)
+    def call(
+      node_name:,
+      state:,
+      step_number:,
+      metadata:,
+      trace:,
+      resumed: false,
+      resume_value: nil,
+      interrupt_payload: nil,
+      interrupt_frame: nil
+    )
+      context = Context.new(
+        step_number: step_number,
+        node_name: node_name,
+        metadata: metadata,
+        trace: trace,
+        resume_value: resume_value,
+        interrupt_payload: interrupt_payload,
+        resumed: resumed,
+        interrupt_frame: interrupt_frame
+      )
       started_at = Clock.utc_now
       started_mono = Clock.monotonic_ms
       # @type var completed_output: untyped
@@ -25,6 +44,19 @@ module StateGraph
           completed_output = output
         end
         unwrap_output(raw_output)
+      rescue InterruptSignal => signal
+        interrupted_step = TraceStep.new(
+          step_number: step_number,
+          node_name: node_name,
+          status: :interrupted,
+          duration_ms: Clock.elapsed_ms_since(started_mono),
+          metadata: extract_interrupt_metadata(signal, completed_output),
+          started_at: started_at,
+          finished_at: Clock.utc_now
+        )
+        trace << interrupted_step
+        observer_dispatcher.notify(interrupted_step)
+        raise
       rescue StandardError => e
         failed_step = TraceStep.new(
           step_number: step_number,
@@ -92,6 +124,26 @@ module StateGraph
       finished_at:
     )
       graph.next_node_for(node_name, next_state, context: context)
+    rescue InterruptSignal
+      completed_step = TraceStep.new(
+        step_number: step_number,
+        node_name: node_name,
+        status: :completed,
+        next_node: nil,
+        duration_ms: duration_ms,
+        metadata: step_metadata,
+        started_at: started_at,
+        finished_at: finished_at
+      )
+      trace << completed_step
+      observer_dispatcher.notify(completed_step)
+      raise RoutingError.new(
+        "Edge from #{node_name.inspect} failed at step #{step_number}: StateGraph.interrupt cannot be called inside an edge router",
+        node_name: node_name,
+        step_number: step_number,
+        state: next_state,
+        trace: trace
+      )
     rescue StandardError => e
       completed_step = TraceStep.new(
         step_number: step_number,
@@ -114,12 +166,20 @@ module StateGraph
       )
     end
 
+    OUTPUT_TELEMETRY_KEYS = %i[usage thinking model provider finish_reason].freeze
+    private_constant :OUTPUT_TELEMETRY_KEYS
+
+    def extract_interrupt_metadata(signal, completed_output = nil)
+      # @type var metadata: Hash[Symbol, untyped]
+      metadata = { interrupt_payload: signal.payload }
+      copy_output_telemetry(metadata, completed_output)
+      metadata
+    end
+
     def extract_failure_metadata(error, completed_output = nil)
       # @type var metadata: Hash[Symbol, untyped]
       metadata = {}
-      if completed_output.is_a?(StepOutput) && !completed_output.metadata[:usage].nil?
-        metadata[:usage] = completed_output.metadata[:usage]
-      end
+      copy_output_telemetry(metadata, completed_output)
       case error
       when AdapterError
         metadata[:usage] = error.usage unless error.usage.nil?
@@ -135,6 +195,15 @@ module StateGraph
         metadata[:raw_content] = error.raw_content unless error.raw_content.nil?
       end
       metadata
+    end
+
+    def copy_output_telemetry(metadata, completed_output)
+      return unless completed_output.is_a?(StepOutput)
+
+      OUTPUT_TELEMETRY_KEYS.each do |key|
+        value = completed_output.metadata[key]
+        metadata[key] = value unless value.nil?
+      end
     end
 
     def invoke_node(node, state, context)

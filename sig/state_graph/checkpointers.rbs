@@ -1,5 +1,11 @@
 module StateGraph
   class Checkpoint < Data
+    UNSET: Object
+    INTERRUPTED_METADATA_KEY: Symbol
+    INTERRUPT_PAYLOAD_METADATA_KEY: Symbol
+    INTERRUPT_FRAME_METADATA_KEY: Symbol
+    STRING_INTERRUPT_KEYS: Hash[String, Symbol]
+
     attr_reader thread_id: String
     attr_reader checkpoint_id: String
     attr_reader parent_id: String?
@@ -9,6 +15,8 @@ module StateGraph
     attr_reader metadata: Hash[untyped, untyped]
     attr_reader created_at: Time
 
+    def self.members: () -> Array[Symbol]
+
     def self.new: (
       thread_id: String,
       node_name: Symbol | String,
@@ -17,7 +25,10 @@ module StateGraph
       ?checkpoint_id: String,
       ?parent_id: String?,
       ?metadata: Hash[untyped, untyped],
-      ?created_at: Time
+      ?created_at: Time,
+      ?interrupted: bool,
+      ?interrupt_payload: untyped,
+      ?interrupt_frame: untyped
     ) -> instance
 
     def initialize: (
@@ -28,13 +39,28 @@ module StateGraph
       ?checkpoint_id: String,
       ?parent_id: String?,
       ?metadata: Hash[untyped, untyped],
-      ?created_at: Time
+      ?created_at: Time,
+      ?interrupted: untyped,
+      ?interrupt_payload: untyped,
+      ?interrupt_frame: untyped
     ) -> void
 
     def finished?: () -> bool
+    def interrupted?: () -> bool
+    def interrupt_payload: () -> untyped
+    def interrupt_frame: () -> untyped
+    def with: (?interrupted: untyped, ?interrupt_payload: untyped, ?interrupt_frame: untyped, **untyped kwargs) -> Checkpoint
 
     private
 
+    def normalize_interrupt_metadata!: (
+      Hash[untyped, untyped] metadata,
+      next_node: Symbol | String,
+      interrupted: untyped,
+      interrupt_payload: untyped,
+      interrupt_frame: untyped
+    ) -> Hash[untyped, untyped]
+    def normalize_string_interrupt_keys: (Hash[untyped, untyped] metadata) -> Hash[untyped, untyped]
     def validate_required_string!: (untyped value, Symbol field) -> String
     def validate_optional_string!: (untyped value, Symbol field) -> String?
     def validate_node_ref!: (untyped value, Symbol field) -> (Symbol | String)
@@ -91,7 +117,7 @@ module StateGraph
     class Base
       UNSET_PARENT: Object
 
-      def save: (Checkpoint checkpoint, ?expected_parent_id: untyped) -> Checkpoint
+      def save: (Checkpoint checkpoint, ?expected_parent_id: String | nil | Object) -> Checkpoint
       def latest: (thread_id: String) -> Checkpoint?
       def fetch: (thread_id: String, checkpoint_id: String) -> Checkpoint?
       def history: (thread_id: String, ?limit: Integer?) -> Array[Checkpoint]
@@ -164,12 +190,16 @@ module StateGraph
 
       attr_reader connection: untyped
       attr_reader pool: untyped
+      attr_reader owns_connection: bool
       attr_reader connection_mutex: Mutex?
       attr_reader table_name: String
       attr_reader quoted_table_name: String
       attr_reader serializer: _Serializer
 
       def insert_checkpoint!: (Checkpoint checkpoint, params: Array[untyped], expected_parent_id: untyped) -> void
+      def insert_with_advisory_lock: (Checkpoint checkpoint, params: Array[untyped], expected_parent_id: untyped) -> Array[Hash[untyped, untyped]]
+      def rollback_cas_transaction: (untyped raw_conn, ambient: bool) -> void
+      def exec_on_connection: (untyped raw_conn, String sql, Array[untyped] params) -> Array[Hash[untyped, untyped]]
       def exec_query: (String sql, Array[untyped] params) -> Array[Hash[untyped, untyped]]
       def resolve_connection_source!: (connection: untyped, pool: untyped, url: untyped) -> [ untyped, untyped ]
       def valid_connection?: (untyped conn) -> bool

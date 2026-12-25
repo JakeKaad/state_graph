@@ -1,29 +1,49 @@
 module StateGraph
   class Context < Data
+    UNSET: Object
+
     attr_reader step_number: Integer
     attr_reader node_name: Symbol | String
     attr_reader metadata: Hash[Symbol | String, untyped]
     attr_reader trace: Array[TraceStep]
+    attr_reader resume_value: untyped
+    attr_reader interrupt_payload: untyped
+    attr_reader resumed: bool
+    attr_reader interrupt_frame: untyped
+
+    def self.members: () -> Array[Symbol]
 
     def self.new: (
       step_number: Integer,
       node_name: Symbol | String,
       ?metadata: Hash[Symbol | String, untyped],
-      ?trace: Array[TraceStep]
+      ?trace: Array[TraceStep],
+      ?resume_value: untyped,
+      ?interrupt_payload: untyped,
+      ?resumed: bool,
+      ?interrupt_frame: untyped
     ) -> instance
 
     def initialize: (
       step_number: Integer,
       node_name: Symbol | String,
       ?metadata: Hash[Symbol | String, untyped],
-      ?trace: Array[TraceStep]
+      ?trace: Array[TraceStep],
+      ?resume_value: untyped,
+      ?interrupt_payload: untyped,
+      ?resumed: bool,
+      ?interrupt_frame: untyped
     ) -> void
+
+    def resumed?: () -> bool
+    def with: (?interrupt_frame: untyped, **untyped kwargs) -> Context
   end
 
   class StepOutput < Data
     attr_reader state: untyped
     attr_reader metadata: Hash[Symbol | String, untyped]
 
+    def self.members: () -> Array[Symbol]
     def self.new: (state: untyped, ?metadata: Hash[Symbol | String, untyped]) -> instance
     def initialize: (state: untyped, ?metadata: Hash[Symbol | String, untyped]) -> void
   end
@@ -39,6 +59,8 @@ module StateGraph
     attr_reader error_message: String?
     attr_reader started_at: Time?
     attr_reader finished_at: Time?
+
+    def self.members: () -> Array[Symbol]
 
     def self.new: (
       step_number: Integer,
@@ -80,6 +102,9 @@ module StateGraph
     attr_reader error: Exception?
     attr_reader thread_id: String?
     attr_reader checkpoint_id: String?
+    attr_reader interrupt_payload: untyped
+
+    def self.members: () -> Array[Symbol]
 
     def self.new: (
       status: Symbol,
@@ -87,7 +112,8 @@ module StateGraph
       trace: Array[TraceStep],
       ?error: Exception?,
       ?thread_id: String?,
-      ?checkpoint_id: String?
+      ?checkpoint_id: String?,
+      ?interrupt_payload: untyped
     ) -> instance
 
     def initialize: (
@@ -96,11 +122,13 @@ module StateGraph
       trace: Array[TraceStep],
       ?error: Exception?,
       ?thread_id: String?,
-      ?checkpoint_id: String?
+      ?checkpoint_id: String?,
+      ?interrupt_payload: untyped
     ) -> void
 
     def completed?: () -> bool
     def failed?: () -> bool
+    def interrupted?: () -> bool
   end
 
   class Node
@@ -238,13 +266,19 @@ module StateGraph
   end
 
   class StepExecutor
+    OUTPUT_TELEMETRY_KEYS: Array[Symbol]
+
     def initialize: (graph: Graph, observer_dispatcher: ObserverDispatcher, ?around_steps: untyped) -> void
     def call: (
       node_name: Symbol | String,
       state: untyped,
       step_number: Integer,
       metadata: Hash[Symbol | String, untyped],
-      trace: Array[TraceStep]
+      trace: Array[TraceStep],
+      ?resumed: bool,
+      ?resume_value: untyped,
+      ?interrupt_payload: untyped,
+      ?interrupt_frame: untyped
     ) -> [ untyped, (Symbol | String), TraceStep ]
 
     private
@@ -264,7 +298,9 @@ module StateGraph
       started_at: Time,
       finished_at: Time
     ) -> (Symbol | String)
+    def extract_interrupt_metadata: (InterruptSignal signal, ?untyped completed_output) -> Hash[Symbol, untyped]
     def extract_failure_metadata: (StandardError error, ?untyped completed_output) -> Hash[Symbol, untyped]
+    def copy_output_telemetry: (Hash[Symbol, untyped] metadata, untyped completed_output) -> void
     def invoke_node: (Node node, untyped state, Context context) ?{ (untyped) -> void } -> untyped
     def unwrap_output: (untyped raw_output) -> [ untyped, Hash[Symbol | String, untyped] ]
   end
@@ -276,6 +312,8 @@ module StateGraph
     def initialize: (graph: Graph, ?checkpointer: Checkpointers::_Checkpointer?) -> void
     def history: (thread_id: String, ?limit: Integer?) -> Array[Checkpoint]
     def validate_call_options!: (thread_id: untyped, checkpoint_id: untyped) -> [ String?, String? ]
+    def validate_resume_options!: (thread_id: untyped, checkpoint_id: untyped) -> [ String, String? ]
+    def resolve_resume: (thread_id: String, checkpoint_id: String?) -> [ untyped, (Symbol | String), String, untyped, untyped, bool ]
     def resolve_start: (initial_state: untyped, thread_id: String?, checkpoint_id: String?) -> [ untyped, (Symbol | String), String?, bool ]
     def record_step: (
       thread_id: String?,
@@ -288,11 +326,24 @@ module StateGraph
       trace: Array[TraceStep],
       ?enforce_head_cas: bool
     ) -> String?
+    def record_interrupt: (
+      thread_id: String?,
+      parent_id: String?,
+      node_name: Symbol | String,
+      state: untyped,
+      payload: untyped,
+      trace_step: TraceStep?,
+      step_number: Integer,
+      trace: Array[TraceStep],
+      ?frame: untyped,
+      ?enforce_head_cas: bool
+    ) -> String?
 
     private
 
     attr_reader graph: Graph
     attr_reader checkpointer: untyped
+    attr_reader accepts_expected_parent_id: bool
 
     def validate_checkpointer!: (untyped checkpointer) -> void
     def validate_thread_id!: (untyped thread_id) -> String
@@ -304,7 +355,7 @@ module StateGraph
     def fetch_checkpoint: (String thread_id, String checkpoint_id) -> Checkpoint?
     def fetch_latest_checkpoint: (String thread_id) -> Checkpoint?
     def persist_checkpoint: (Checkpoint checkpoint, parent_id: String?, enforce_head_cas: bool, state: untyped, trace: Array[TraceStep]) -> Checkpoint
-    def accepts_expected_parent_id?: () -> bool
+    def compute_accepts_expected_parent_id: (untyped checkpointer) -> bool
   end
 
   class Runner
@@ -327,6 +378,13 @@ module StateGraph
       ?thread_id: String?,
       ?checkpoint_id: String?
     ) -> RunResult
+    def resume: (
+      thread_id: String,
+      ?input: untyped,
+      ?checkpoint_id: String?,
+      ?metadata: Hash[Symbol | String, untyped],
+      ?raise_on_error: bool
+    ) -> RunResult
 
     private
 
@@ -334,6 +392,13 @@ module StateGraph
     attr_reader observer_dispatcher: ObserverDispatcher
     attr_reader step_executor: StepExecutor
     attr_reader checkpoint_session: CheckpointSession
+
+    def execute: (
+      thread_id: String?,
+      metadata: Hash[Symbol | String, untyped],
+      raise_on_error: bool,
+      fallback_state: untyped
+    ) { () -> [ untyped, (Symbol | String), String?, bool, bool, untyped, untyped, untyped ] } -> RunResult
 
     def ensure_within_step_budget!: (Integer step_number, Array[TraceStep] trace) -> void
     def extract_failed_state: (Error error, untyped current_state) -> untyped

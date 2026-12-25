@@ -43,7 +43,8 @@ module StateGraph
     end
   end
 
-  # Raised when a concurrent writer advances a thread's head checkpoint before save completes.
+  # Raised on optimistic concurrency conflicts when a thread's head checkpoint has already advanced
+  # (during a linear save or a stale Runner#resume).
   class CheckpointConflictError < CheckpointError
     def initialize(message = nil, thread_id: nil, checkpoint_id: nil, state: nil, trace: [], cause_error: nil)
       default_message = "Concurrent checkpoint conflict on thread '#{thread_id}'"
