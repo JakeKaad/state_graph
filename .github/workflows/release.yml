@@ -1,0 +1,139 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        ruby: [ "3.3", "3.4", "4.0" ]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+
+      - name: Verify tag matches StateGraph::VERSION and CHANGELOG.md
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          GEM_VERSION="$(ruby -Ilib -rstate_graph/version -e 'print StateGraph::VERSION')"
+          if [ "$TAG_VERSION" != "$GEM_VERSION" ]; then
+            echo "Tag version ($TAG_VERSION) does not match StateGraph::VERSION ($GEM_VERSION)"
+            exit 1
+          fi
+          ruby script/release.rb --notes "$TAG_VERSION" > /dev/null
+
+      - name: Run test suite
+        run: bundle exec rspec
+
+      - name: Typecheck RBS signatures
+        run: bundle exec steep check
+
+      - name: Lint code style
+        run: bundle exec rubocop
+
+      - name: Build gem with strict validation
+        run: |
+          gem build state_graph.gemspec --strict
+          rm -f state_graph-*.gem
+
+  publish_gem:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: "4.0"
+          bundler-cache: false
+
+      - name: Build gem strictly
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          gem build state_graph.gemspec --strict
+          test -f "state_graph-${VERSION}.gem"
+
+      - name: Upload gem artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gem-package
+          path: state_graph-*.gem
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Configure RubyGems Trusted Publishing
+        uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
+
+      - name: Push gem to RubyGems.org
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          gem push "state_graph-${VERSION}.gem"
+
+  github_release:
+    needs: publish_gem
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: "4.0"
+          bundler-cache: false
+
+      - name: Download gem artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: gem-package
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "GitHub Release $GITHUB_REF_NAME already exists; skipping."
+            exit 0
+          fi
+
+          VERSION="${GITHUB_REF_NAME#v}"
+          ruby script/release.rb --notes "$VERSION" > release_notes.md
+          ARGS=(--title "v${VERSION}" --notes-file release_notes.md)
+          if ruby -e 'exit(Gem::Version.new(ARGV[0]).prerelease? ? 0 : 1)' "$VERSION"; then
+            ARGS+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "state_graph-${VERSION}.gem" "${ARGS[@]}"

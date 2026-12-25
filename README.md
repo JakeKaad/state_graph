@@ -685,6 +685,24 @@ bundle exec rake   # runs rspec, steep check, and rubocop
 
 Run individual tasks with `bundle exec rspec`, `bundle exec steep check`, `bundle exec rubocop`, or `gem build state_graph.gemspec --strict`.
 
+### Releasing
+
+Releases are published to RubyGems.org via GitHub Actions **Trusted Publishing** (`.github/workflows/release.yml`, zero stored API keys).
+
+1. **One-time RubyGems setup:** On RubyGems.org, open `state_graph` → **Trusted Publishers** → add a GitHub Actions publisher with:
+   - **Repository owner:** `JakeKaad`
+   - **Repository name:** `state_graph`
+   - **Workflow filename:** `release.yml`
+   - **Environment:** `release`
+2. **Prepare & trigger a release:** Preview the bump and `CHANGELOG.md` notes, then run the release script from a clean `main` branch:
+
+   ```bash
+   ruby script/release.rb minor --dry-run   # preview 0.x.y -> 0.(x+1).0
+   ruby script/release.rb 0.3.0             # bump, verify, commit, tag v0.3.0, and push
+   ```
+
+   Pushing the `v*` tag triggers `.github/workflows/release.yml`, which runs `rspec`, `steep`, `rubocop`, and `gem build --strict` on Ruby `3.3`, `3.4`, and `4.0`, publishes the gem to RubyGems.org, and creates the GitHub Release from `CHANGELOG.md`.
+
 ## License
 
 Released under the [MIT License](LICENSE).

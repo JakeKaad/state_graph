@@ -66,7 +66,7 @@ RSpec.describe "state_graph OSS packaging" do # rubocop:disable RSpec/DescribeCl
 
   it "packages lib, sig, README, LICENSE, and CHANGELOG without dev or example files" do
     expect(gemspec.files).to include("lib/state_graph.rb", "sig/state_graph.rbs", "README.md", "LICENSE", "CHANGELOG.md")
-    expect(gemspec.files.grep(/\A(spec|\.github|examples)\//)).to be_empty
+    expect(gemspec.files.grep(/\A(spec|\.github|examples|script)\//)).to be_empty
     expect(gemspec.files).not_to include("Gemfile", "Rakefile")
   end
 
