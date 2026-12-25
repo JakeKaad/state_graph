@@ -16,6 +16,7 @@ Build explicit, immutable, testable AI workflows in idiomatic Ruby—no metaclas
 - [Adapters](#adapters)
 - [Checkpointing & Time-Travel History](#checkpointing--time-travel-history)
 - [Human-in-the-Loop Interrupts & Resume](#human-in-the-loop-interrupts--resume)
+- [Streaming & Parallel Fan-Out](#streaming--parallel-fan-out)
 - [Hooks, Observers & Error Telemetry](#hooks-observers--error-telemetry)
 - [RBS / Steep Type Checking](#rbs--steep-type-checking)
 - [Development](#development)
@@ -522,6 +523,80 @@ puts resumed.state.approved    # => true
 - **Stale-resume protection & job retries:** `Runner#resume(thread_id:, input: nil, checkpoint_id: nil, metadata: {}, raise_on_error: true)` resumes the latest interrupted checkpoint on `thread_id`; passing `checkpoint_id:` verifies the thread head has not advanced (`CheckpointConflictError` if stale, `CheckpointNotFoundError` if missing). If a downstream node fails after the interrupted node completes in the same `resume` call, subsequent retries should dispatch `latest.interrupted? ? runner.resume(...) : runner.call(thread_id:)`.
 - **Control-flow signal & `around_step` semantics:** `StateGraph::InterruptSignal` inherits directly from `StandardError` (not `StateGraph::Error`) so `rescue StateGraph::Error` blocks never swallow pauses. Avoid swallowing `InterruptSignal` in bare `rescue` / `rescue StandardError` blocks inside nodes, tools, or `around_step` hooks—custom error-reporting hooks should `raise if e.is_a?(StateGraph::InterruptSignal)`. Calling `StateGraph.interrupt` inside an edge router raises `RoutingError`.
 
+## Streaming & Parallel Fan-Out
+
+### Streaming Events (`Runner#stream`)
+
+Call `Runner#stream` (or `Runner#stream_resume`) without a block to receive a lazy Ruby `Enumerator` of immutable `StateGraph::StreamEvent` records (`:token`, `:step_update`, `:fan_in`, `:interrupt`, `:error`, `:run_complete`), or pass a block to stream inline and receive the final `RunResult`:
+
+```ruby
+require "state_graph"
+
+draft = lambda do |state, context:|
+  context.emit_token("Hello ")
+  context.emit_token(state[:name])
+  state.merge(greeting: "Hello #{state[:name]}")
+end
+
+graph = StateGraph::Graph.new(entry: :draft, nodes: { draft: draft })
+runner = StateGraph::Runner.new(graph: graph)
+
+# Lazy Enumerator (steps execute only as consumed)
+tokens = runner.stream({ name: "Ruby" }).select(&:token?).map(&:chunk)
+# => ["Hello ", "Ruby"]
+
+# Block form executes inline and returns RunResult
+result = runner.stream({ name: "Ruby" }) { |event| puts "#{event.type}: #{event.node_name}" }
+puts result.state[:greeting] # => "Hello Ruby"
+```
+
+### Map-Reduce Fan-Out (`Send` & `Reducer`)
+
+Conditional routers may return a `StateGraph::Send` or an `Array` of `Send` / node keys, and static edges accept an `Array` of target nodes (e.g., `split: [ :a, :b ]`). Configure per-field reducers via `Graph.new(..., reducers:)` (or a whole-state `#call(base_state, branch_outputs)` callable). Built-in field reducers are `Reducer::REPLACE`, `Reducer::APPEND`, and `Reducer::MERGE`.
+
+```ruby
+require "state_graph"
+
+split = ->(state) { state }
+worker = ->(state) { { results: [ state[:item].upcase ] } }
+join = ->(state) { state }
+
+graph = StateGraph::Graph.new(
+  entry: :split,
+  nodes: { split: split, worker: worker, join: join },
+  edges: {
+    split: ->(state) { state[:items].map { |item| StateGraph::Send.new(:worker, { item: item }) } },
+    worker: :join,
+    join: StateGraph::FINISH
+  },
+  reducers: { results: StateGraph::Reducer::APPEND }
+)
+
+runner = StateGraph::Runner.new(graph: graph, max_concurrency: 4)
+result = runner.call({ items: %w[a b c], results: [] })
+puts result.state[:results].inspect # => ["A", "B", "C"]
+```
+
+When two or more parallel branches modify the same field without a configured reducer, `Reducer` invokes `on_conflict:` on the caller thread with an immutable `Reducer::Conflict` (`key`, `base_value`, dispatch-ordered `writes`, `step_number`). The default is `Reducer::RAISE` (matching LangGraph's one-write-per-step `InvalidUpdateError`); built-ins `Reducer::LAST_WRITE_WINS` and `Reducer::FIRST_WRITE_WINS` or any `#call(conflict)` are also supported:
+
+```ruby
+prefer_planner = lambda do |conflict|
+  winner = conflict.writes.find { |write| write.node_name == :planner } || conflict.writes.last
+  winner.value
+end
+
+reducer = StateGraph::Reducer.new(
+  { results: StateGraph::Reducer::APPEND },
+  on_conflict: prefer_planner
+)
+```
+
+- **Threading & GVL:** Ruby threads are real OS threads that release the GVL during I/O waits (HTTP LLM calls, DB reads, `sleep`). `max_concurrency:` (default `4`, `1` for inline sequential execution) caps provider load and in-flight HTTP connections — it is not tied to CPU core count.
+- **Deterministic Fan-In & Observers:** Worker threads never yield to caller Fibers or call observers directly; events are drained on the caller thread and reduced in dispatch order. `around_step` hooks run inside worker threads when `max_concurrency > 1` and must be thread-safe.
+- **Reducer semantics:** `Reducer::APPEND` receives only the elements a branch appended (unchanged input prefix stripped); `REPLACE` and custom reducers receive the branch's full written value.
+- **Early cancellation:** Prefer block form, `#each`, or `#take` for early exit. With manual external iteration (`enum.next`), abandoning the enumerator mid-fan-out lets in-flight and queued branches run to completion instead of cancelling.
+- **Checkpointing & Interrupts:** Checkpoints save fan-out frontiers in metadata (`Checkpoint#pending_targets`) with zero DB/Redis schema changes. A crash mid-superstep re-runs that whole superstep on resume. `StateGraph.interrupt` is not supported inside parallel fan-out branches (interrupt before fan-out or after fan-in).
+
 ## Hooks, Observers & Error Telemetry
 
 `StateGraph::Runner` accepts optional `around_step:` callables (`#call(context, state, &step)`) that wrap node execution in onion order—compatible with tracing helpers such as OpenTelemetry's `tracer.in_span`—while keeping post-step `observers` isolated via `on_observer_error`. Each `TraceStep` carries `status` of `:completed`, `:interrupted`, or `:failed`:
@@ -549,6 +624,7 @@ All runtime errors inherit from `StateGraph::Error`:
 | `AdapterError` | Provider transport or adapter failure | `cause_error`, `retryable?`, `status_code`, `usage`, `attempts` |
 | `NodeExecutionError` | Node raises during execution (original exception on `#cause`) | `node_name`, `step_number`, `state`, `trace`, `total_usage`, `total_duration_ms`, `thinking` |
 | `RoutingError` | Outgoing edge raises after node completes (original on `#cause`) | `node_name`, `step_number`, `state` (post-node), `trace`, `total_usage`, `total_duration_ms`, `thinking` |
+| `ReducerError` | Parallel fan-in reduction or `on_conflict` conflict/error (original on `#cause`) | `step_number`, `state`, `trace`, `conflict`, `total_usage`, `total_duration_ms`, `thinking` |
 | `MaxStepsExceededError` | Execution exceeds `Graph#max_steps` | `max_steps`, `trace`, `total_usage`, `total_duration_ms`, `thinking` |
 | `CheckpointError` | Checkpointer persistence, lookup, serialization, invalid resume state, or topology mismatch | `thread_id`, `checkpoint_id`, `state`, `trace`, `cause_error`, `total_usage`, `total_duration_ms`, `thinking` |
 | `CheckpointNotFoundError` | Requested `checkpoint_id` does not exist for `thread_id` | Inherits `CheckpointError` |
