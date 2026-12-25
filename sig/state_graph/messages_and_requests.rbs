@@ -8,6 +8,7 @@ module StateGraph
     attr_reader tool_call_id: String?
     attr_reader thinking: Thinking?
 
+    def self.members: () -> Array[Symbol]
     def self.user: (String | Symbol content) -> Message
     def self.assistant: (
       ?(String | Symbol)? content,
@@ -52,8 +53,12 @@ module StateGraph
     attr_reader system_instructions: Array[String]
     attr_reader messages: Array[Message]
 
+    def self.members: () -> Array[Symbol]
     def self.new: (?system_instructions: Array[String], ?messages: Array[Message]) -> instance
     def initialize: (?system_instructions: Array[String], ?messages: Array[Message]) -> void
+    def self.from_h: (Hash[untyped, untyped] hash, ?decoder: untyped) -> Prompt
+    def as_json: (?untyped _options, ?encoder: untyped, **untyped _kwargs) -> Hash[String, untyped]
+    def to_json: (*untyped args) -> String
   end
 
   class Request < Data
@@ -64,12 +69,14 @@ module StateGraph
     attr_reader messages: Array[Message]
     attr_reader json_schema: Hash[Symbol | String, untyped]?
     attr_reader cache: bool
-    attr_reader temperature: Float?
+    attr_reader temperature: (Float | Integer)?
     attr_reader metadata: Hash[Symbol | String, untyped]
     attr_reader max_output_tokens: Integer?
     attr_reader schema_name: String?
     attr_reader tools: Array[Tool]
     attr_reader tool_choice: (Symbol | String)?
+
+    def self.members: () -> Array[Symbol]
 
     def self.new: (
       model: String | Symbol,
@@ -77,7 +84,7 @@ module StateGraph
       ?system_instructions: Array[String],
       ?json_schema: Hash[Symbol | String, untyped]?,
       ?cache: bool,
-      ?temperature: Float?,
+      ?temperature: (Float | Integer)?,
       ?metadata: Hash[Symbol | String, untyped],
       ?max_output_tokens: Integer?,
       ?schema_name: (String | Symbol)?,
@@ -91,7 +98,7 @@ module StateGraph
       ?system_instructions: Array[String],
       ?json_schema: Hash[Symbol | String, untyped]?,
       ?cache: bool,
-      ?temperature: Float?,
+      ?temperature: (Float | Integer)?,
       ?metadata: Hash[Symbol | String, untyped],
       ?max_output_tokens: Integer?,
       ?schema_name: (String | Symbol)?,

@@ -10,6 +10,7 @@ module StateGraph
 
       BUILT_IN_TYPES = {
         "State" => StateGraph::State,
+        "Prompt" => StateGraph::Prompt,
         "Message" => StateGraph::Message,
         "ToolCall" => StateGraph::ToolCall,
         "Thinking" => StateGraph::Thinking,
@@ -85,7 +86,7 @@ module StateGraph
         when Symbol
           { TYPE_KEY => "Symbol", "value" => value.to_s }
         when Time
-          utc = value.utc
+          utc = value.getutc
           { TYPE_KEY => "Time", "sec" => utc.to_i, "nsec" => utc.nsec }
         when Array
           value.map { |item| encode_value(item) }
@@ -118,10 +119,13 @@ module StateGraph
         end
 
         if value.is_a?(Data) && !class_name.nil? && data_types.key?(class_name)
+          # @type var raw_members: Hash[Symbol, untyped]
+          raw_members = {}
+          value.members.each { |member| raw_members[member] = value.public_send(member) }
           return {
             TYPE_KEY => "Data",
             "class" => class_name,
-            "members" => encode_value(value.to_h)
+            "members" => encode_value(raw_members)
           }
         end
 

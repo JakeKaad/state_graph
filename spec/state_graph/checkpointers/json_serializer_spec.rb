@@ -109,6 +109,35 @@ RSpec.describe StateGraph::Checkpointers::JsonSerializer do
     expect { serializer.load(123) }.to raise_error(StateGraph::CheckpointError, /JSON String/)
   end
 
+  it "round-trips StateGraph::Prompt out of the box" do
+    prompt = StateGraph::Prompt.new(
+      system_instructions: [ "Be concise." ],
+      messages: [ StateGraph::Message.user("Hello") ]
+    )
+
+    expect(serializer.load(serializer.dump(prompt))).to eq(prompt)
+    expect(StateGraph::Prompt.from_h(JSON.parse(prompt.to_json))).to eq(prompt)
+  end
+
+  it "serializes frozen non-UTC Time without mutating or raising FrozenError" do
+    local_time = Time.new(2026, 12, 24, 12, 0, 0, "-08:00")
+    frozen_time = local_time.dup.freeze
+    restored = serializer.load(serializer.dump({ "at" => frozen_time, "mut" => local_time }))
+
+    expect([ restored["at"].utc?, restored["at"] ]).to eq([ true, frozen_time.getutc ])
+    expect(local_time.utc_offset).to eq(-28_800)
+  end
+
+  it "round-trips allowlisted Data.define structs that override #to_h with compact" do
+    compact_class = stub_const("CompactCustomData", Data.define(:a, :b) do
+      def to_h = super.compact
+    end)
+    typed_serializer = described_class.new(types: [ compact_class ])
+    original = compact_class.new(a: 1, b: nil)
+
+    expect(typed_serializer.load(typed_serializer.dump(original))).to eq(original)
+  end
+
   it "rejects anonymous or non-Data classes in types:" do
     expect { described_class.new(types: [ String ]) }
       .to raise_error(StateGraph::ConfigurationError, /Data\.define/)

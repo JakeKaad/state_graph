@@ -111,7 +111,7 @@ module StateGraph
       end
 
       def time_to_unix_ns(time)
-        utc = time.utc
+        utc = time.getutc
         (utc.to_i * 1_000_000_000) + utc.nsec
       end
 
