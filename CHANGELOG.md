@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Streaming `Enumerator` & Token Events:** Added `Runner#stream` and `Runner#stream_resume` (returning a lazy `Enumerator` without a block or executing inline and returning `RunResult` with a block), immutable `StateGraph::StreamEvent` (`:token`, `:step_update`, `:fan_in`, `:interrupt`, `:error`, `:run_complete`), and `Context#emit_token` / `#streaming?`. Threaded parallel fan-out drains tokens on the caller thread/Fiber so `enum_for` never hits `FiberError`.
+- **Parallel Fan-Out (`Send`) & Bounded Pool:** Added immutable JSON-serializable `StateGraph::Send(node_name:, state:)`, static `Array` fan-out edges with Mermaid export, conditional routers returning `Send` or `Array[Send | Symbol | String]`, and `Runner.new(..., max_concurrency: 4)` backed by a zero-dependency bounded thread pool (`max_concurrency: 1` runs inline sequentially).
+- **State Reducers & `on_conflict` Hook:** Added `StateGraph::Reducer` (`REPLACE`, `APPEND`, `MERGE`, and whole-state `merge:` callable) with deterministic dispatch-order reduction across `Hash`, `StateGraph::State` (prefix-diff message append), and `Data.define` states, plus configurable `on_conflict:` (`RAISE` default matching LangGraph's one-write-per-step rule, `LAST_WRITE_WINS`, `FIRST_WRITE_WINS`, or any custom `#call(conflict)` receiving `Reducer::Conflict` / `Reducer::Write`).
+- **Fan-Out Error & Checkpoint Support:** Added `StateGraph::ReducerError` (preserving `#cause`, `Conflict`, and completed branch `Usage` telemetry) and `Checkpoint#pending_targets` storing fan-out frontiers inside existing metadata with `"Send"` registered in `JsonCodec` and `Checkpointers::JsonSerializer` (zero DB/Redis schema changes).
+
+### Changed
+- Reducer delta semantics: only `Reducer::APPEND` receives appended elements (unchanged input prefix stripped); `REPLACE` and custom reducers receive the branch's full written value. Normalized String/Symbol keys for `StateGraph::State` and `Data.define` fan-in reduction, and fixed `Context#streaming?` parity in threaded parallel branches under `Runner#call`.
+- Internal: decomposed `Runner` into `@api private` `Execution`, `FanOutStep`, `EventEmitter`, and `Frontier` collaborators (no public API changes).
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

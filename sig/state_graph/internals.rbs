@@ -27,4 +27,106 @@ module StateGraph
 
     attr_reader sink: untyped
   end
+
+  class FanOutStep
+    class Result < Data
+      attr_reader state: untyped
+      attr_reader frontier: Array[target]
+      attr_reader node_names: Array[Symbol | String]
+      attr_reader checkpoint_metadata: Hash[Symbol, untyped]
+
+      def self.members: () -> Array[Symbol]
+
+      def self.new: (
+        state: untyped,
+        frontier: Array[target],
+        node_names: Array[Symbol | String],
+        checkpoint_metadata: Hash[Symbol, untyped]
+      ) -> instance
+
+      def initialize: (
+        state: untyped,
+        frontier: Array[target],
+        node_names: Array[Symbol | String],
+        checkpoint_metadata: Hash[Symbol, untyped]
+      ) -> void
+    end
+
+    def initialize: (
+      parallel_executor: ParallelExecutor,
+      observer_dispatcher: ObserverDispatcher,
+      reducer: Reducer
+    ) -> void
+
+    def call: (
+      frontier: Array[target],
+      state: untyped,
+      step_number: Integer,
+      metadata: Hash[Symbol | String, untyped],
+      trace: Array[TraceStep],
+      events: EventEmitter
+    ) -> Result
+
+    private
+
+    attr_reader parallel_executor: ParallelExecutor
+    attr_reader observer_dispatcher: ObserverDispatcher
+    attr_reader reducer: Reducer
+
+    def build_tasks: (Array[target] frontier, untyped state) -> Array[ParallelExecutor::Task]
+    def token_callback: (EventEmitter events, Integer step_number) -> untyped
+    def record_outcomes: (Array[ParallelExecutor::Outcome] outcomes, step_number: Integer, trace: Array[TraceStep], events: EventEmitter) -> Array[TraceStep]
+    def raise_first_failure!: (Array[ParallelExecutor::Outcome] outcomes, step_number: Integer, state: untyped, trace: Array[TraceStep]) -> void
+    def reduce: (Array[ParallelExecutor::Outcome] outcomes, base_state: untyped, step_number: Integer, trace: Array[TraceStep]) -> untyped
+    def build_checkpoint_metadata: (Array[Symbol | String] node_names, Integer branch_count, Array[TraceStep] branch_steps) -> Hash[Symbol, untyped]
+  end
+
+  class Execution
+    def initialize: (
+      graph: Graph,
+      step_executor: StepExecutor,
+      fan_out_step: FanOutStep,
+      observer_dispatcher: ObserverDispatcher,
+      checkpoint_session: CheckpointSession,
+      thread_id: String?,
+      metadata: Hash[Symbol | String, untyped],
+      raise_on_error: bool,
+      events: EventEmitter
+    ) -> void
+
+    def call: (?fallback_state: untyped) { () -> CheckpointSession::StartPoint } -> RunResult
+
+    private
+
+    attr_reader graph: Graph
+    attr_reader step_executor: StepExecutor
+    attr_reader fan_out_step: FanOutStep
+    attr_reader observer_dispatcher: ObserverDispatcher
+    attr_reader checkpoint_session: CheckpointSession
+    attr_reader thread_id: String?
+    attr_reader metadata: Hash[Symbol | String, untyped]
+    attr_reader raise_on_error: bool
+    attr_reader events: EventEmitter
+    attr_reader trace: Array[TraceStep]
+    attr_accessor state: untyped
+    attr_accessor step_number: Integer
+    attr_accessor parent_checkpoint_id: String?
+    attr_accessor enforce_head_cas: bool
+    attr_accessor current_node: (Symbol | String)?
+
+    def run_to_completion: () { () -> CheckpointSession::StartPoint } -> RunResult
+    def advance_step!: () -> void
+    def run_node: (Symbol | String node_name, CheckpointSession::ResumeInput? resume) -> Array[target]
+    def run_fan_out: (Array[target] frontier) -> Array[target]
+    def checkpoint!: (
+      node_name: Symbol | String,
+      frontier: Array[target],
+      trace_step: TraceStep?,
+      ?step_metadata: Hash[Symbol | String, untyped]?
+    ) -> void
+    def pause: (InterruptSignal signal) -> RunResult
+    def finish: () -> RunResult
+    def fail_with: (NodeExecutionError | RoutingError | MaxStepsExceededError | CheckpointError | ReducerError error) -> RunResult
+    def extract_failed_state: (Error error) -> untyped
+  end
 end

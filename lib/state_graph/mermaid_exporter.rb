@@ -102,6 +102,10 @@ module StateGraph
 
       if edge.nil?
         lines << "  #{source_id} --> #{FINISH_ID}"
+      elsif edge.fan_out?
+        edge.target.each do |dest|
+          lines << "  #{source_id} --> #{target_id_for(dest, node_ids)}"
+        end
       elsif !edge.conditional?
         lines << "  #{source_id} --> #{target_id_for(edge.target, node_ids)}"
       else

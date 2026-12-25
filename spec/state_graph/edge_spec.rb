@@ -125,4 +125,21 @@ RSpec.describe StateGraph::Edge do
     expect { described_class.coerce(:start, { targets: [ :next_step ] }) }
       .to raise_error(StateGraph::ConfigurationError, /must include :target/)
   end
+
+  it "validates and resolves static Array fan-out edges and rejects empty or FINISH arrays" do
+    extra_nodes = nodes.merge(other: instance_double(StateGraph::Node))
+    edge = described_class.new(source: :start, target: [ :next_step, :other, :next_step ])
+
+    expect(edge.fan_out?).to be(true)
+    expect(edge.resolve({}, nodes: extra_nodes)).to eq([ :next_step, :other ])
+    expect { described_class.new(source: :start, target: []) }.to raise_error(StateGraph::ConfigurationError, /non-empty/)
+    expect { described_class.new(source: :start, target: [ :next_step, StateGraph::FINISH ]) }
+      .to raise_error(StateGraph::ConfigurationError, /FINISH/)
+  end
+
+  it "rejects unknown nodes when resolving a static Array fan-out edge directly" do
+    edge = described_class.new(source: :start, target: [ :next_step, :ghost ])
+
+    expect { edge.resolve({}, nodes: nodes) }.to raise_error(StateGraph::ConfigurationError, /unknown target/)
+  end
 end

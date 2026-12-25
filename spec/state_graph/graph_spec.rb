@@ -175,4 +175,16 @@ RSpec.describe StateGraph::Graph do
     expect { StateGraph::MermaidExporter.new(:not_a_graph) }
       .to raise_error(StateGraph::ConfigurationError, /StateGraph::Graph/)
   end
+
+  it "coerces reducers: and rejects invalid reducer specifications" do
+    default_graph = described_class.new(entry: :start, nodes: { start: noop_node })
+    hash_graph = described_class.new(entry: :start, nodes: { start: noop_node }, reducers: { items: StateGraph::Reducer::APPEND })
+    callable_graph = described_class.new(entry: :start, nodes: { start: noop_node }, reducers: ->(b, _o) { b })
+
+    expect(default_graph.reducer).to be_a(StateGraph::Reducer)
+    expect(hash_graph.reducer.fields[:items]).to eq(StateGraph::Reducer::APPEND)
+    expect(callable_graph.reducer.merge).to respond_to(:call)
+    expect { described_class.new(entry: :start, nodes: { start: noop_node }, reducers: 123) }
+      .to raise_error(StateGraph::ConfigurationError, /reducers/)
+  end
 end

@@ -60,7 +60,7 @@ module StateGraph
     attr_reader step_number: Integer
     attr_reader node_name: Symbol | String
     attr_reader status: Symbol
-    attr_reader next_node: (Symbol | String)?
+    attr_reader next_node: (Symbol | String | Array[Symbol | String])?
     attr_reader duration_ms: Integer
     attr_reader metadata: Hash[Symbol | String, untyped]
     attr_reader error_class: String?
@@ -74,7 +74,7 @@ module StateGraph
       step_number: Integer,
       node_name: Symbol | String,
       status: Symbol,
-      ?next_node: (Symbol | String)?,
+      ?next_node: (Symbol | String | Array[Symbol | String])?,
       ?duration_ms: Integer,
       ?metadata: Hash[Symbol | String, untyped],
       ?error_class: String?,
@@ -87,7 +87,7 @@ module StateGraph
       step_number: Integer,
       node_name: Symbol | String,
       status: Symbol,
-      ?next_node: (Symbol | String)?,
+      ?next_node: (Symbol | String | Array[Symbol | String])?,
       ?duration_ms: Integer,
       ?metadata: Hash[Symbol | String, untyped],
       ?error_class: String?,
@@ -190,8 +190,9 @@ module StateGraph
 
     def initialize: (source: Symbol | String, target: untyped, ?targets: untyped) -> void
     def conditional?: () -> bool
+    def fan_out?: () -> bool
     def validate_against!: (Hash[Symbol | String, Node] nodes) -> void
-    def resolve: (untyped state, nodes: Hash[Symbol | String, Node], ?context: Context?) -> (Symbol | String)
+    def resolve: (untyped state, nodes: Hash[Symbol | String, Node], ?context: Context?) -> resolved_target
     def ==: (untyped other) -> bool
     alias eql? ==
     def hash: () -> Integer
@@ -202,10 +203,14 @@ module StateGraph
 
     def validate_source!: (untyped source) -> (Symbol | String)
     def validate_target!: (untyped target, Symbol | String edge_source) -> untyped
+    def validate_fan_out_target!: (Array[untyped] target, Symbol | String edge_source) -> Array[target_key]
     def validate_targets!: (untyped targets, Symbol | String edge_source) -> target_declarations?
     def validate_static_target!: (untyped value, Symbol | String edge_source) -> target_key
     def validate_label!: (untyped label, Symbol | String edge_source) -> target_key
     def build_allowed_targets: (target_declarations? validated_targets) -> Hash[target_key, bool]
+    def resolve_conditional_output: (untyped raw, Hash[Symbol | String, Node] nodes) -> resolved_target
+    def resolve_fan_out_output: (Array[untyped] raw, Hash[Symbol | String, Node] nodes) -> Array[target]
+    def validate_send!: (Send send_directive, Hash[Symbol | String, Node] nodes) -> Send
     def resolve_declared_target: (untyped raw) -> untyped
   end
 
@@ -241,16 +246,18 @@ module StateGraph
     attr_reader nodes: Hash[Symbol | String, Node]
     attr_reader edges: Hash[Symbol | String, Edge]
     attr_reader max_steps: Integer
+    attr_reader reducer: Reducer
 
     def initialize: (
       entry: Entry | Symbol | String,
       nodes: Hash[Symbol | String, untyped] | Array[Node],
       ?edges: Hash[Symbol | String, untyped] | Array[Edge],
-      ?max_steps: Integer
+      ?max_steps: Integer,
+      ?reducers: untyped
     ) -> void
 
     def node_for: (Symbol | String name) -> Node
-    def next_node_for: (Symbol | String name, untyped state, ?context: Context?) -> (Symbol | String)
+    def next_node_for: (Symbol | String name, untyped state, ?context: Context?) -> resolved_target
     def to_mermaid: (?direction: String | Symbol) -> String
 
     private
@@ -286,8 +293,10 @@ module StateGraph
       ?resumed: bool,
       ?resume_value: untyped,
       ?interrupt_payload: untyped,
-      ?interrupt_frame: untyped
-    ) -> [ untyped, (Symbol | String), TraceStep ]
+      ?interrupt_frame: untyped,
+      ?stream_writer: untyped,
+      ?notify_observers: bool
+    ) -> [ untyped, resolved_target, TraceStep ]
 
     private
 
@@ -304,8 +313,10 @@ module StateGraph
       step_metadata: Hash[Symbol | String, untyped],
       trace: Array[TraceStep],
       started_at: Time,
-      finished_at: Time
-    ) -> (Symbol | String)
+      finished_at: Time,
+      ?notify_observers: bool
+    ) -> resolved_target
+    def trace_next_node: (untyped target) -> (Symbol | String | Array[Symbol | String])
     def extract_interrupt_metadata: (InterruptSignal signal, ?untyped completed_output) -> Hash[Symbol, untyped]
     def extract_failure_metadata: (StandardError error, ?untyped completed_output) -> Hash[Symbol, untyped]
     def copy_output_telemetry: (Hash[Symbol, untyped] metadata, untyped completed_output) -> void
@@ -317,21 +328,58 @@ module StateGraph
     UNSET: Object
     REQUIRED_METHODS: Array[Symbol]
 
+    class ResumeInput < Data
+      attr_reader value: untyped
+      attr_reader payload: untyped
+      attr_reader frame: untyped
+
+      def self.members: () -> Array[Symbol]
+      def self.new: (value: untyped, payload: untyped, frame: untyped) -> instance
+      def initialize: (value: untyped, payload: untyped, frame: untyped) -> void
+    end
+
+    class StartPoint < Data
+      attr_reader state: untyped
+      attr_reader target: resolved_target
+      attr_reader parent_checkpoint_id: String?
+      attr_reader enforce_head_cas: bool
+      attr_reader resume: ResumeInput?
+
+      def self.members: () -> Array[Symbol]
+
+      def self.new: (
+        state: untyped,
+        target: resolved_target,
+        parent_checkpoint_id: String?,
+        enforce_head_cas: bool,
+        resume: ResumeInput?
+      ) -> instance
+
+      def initialize: (
+        state: untyped,
+        target: resolved_target,
+        parent_checkpoint_id: String?,
+        enforce_head_cas: bool,
+        resume: ResumeInput?
+      ) -> void
+    end
+
     def initialize: (graph: Graph, ?checkpointer: Checkpointers::_Checkpointer?) -> void
     def history: (thread_id: String, ?limit: Integer?) -> Array[Checkpoint]
     def validate_call_options!: (thread_id: untyped, checkpoint_id: untyped) -> [ String?, String? ]
     def validate_resume_options!: (thread_id: untyped, checkpoint_id: untyped) -> [ String, String? ]
-    def resolve_resume: (thread_id: String, checkpoint_id: String?) -> [ untyped, (Symbol | String), String, untyped, untyped, bool ]
-    def resolve_start: (initial_state: untyped, thread_id: String?, checkpoint_id: String?) -> [ untyped, (Symbol | String), String?, bool ]
+    def resolve_resume: (thread_id: String, checkpoint_id: String?, input: untyped) -> StartPoint
+    def resolve_start: (initial_state: untyped, thread_id: String?, checkpoint_id: String?) -> StartPoint
     def record_step: (
       thread_id: String?,
       parent_id: String?,
       node_name: Symbol | String,
-      next_node: Symbol | String,
+      frontier: Array[target],
       state: untyped,
-      trace_step: TraceStep,
+      trace_step: TraceStep?,
       step_number: Integer,
       trace: Array[TraceStep],
+      ?step_metadata: Hash[Symbol | String, untyped]?,
       ?enforce_head_cas: bool
     ) -> String?
     def record_interrupt: (
@@ -357,9 +405,13 @@ module StateGraph
     def validate_thread_id!: (untyped thread_id) -> String
     def validate_checkpoint_id!: (untyped checkpoint_id) -> String
     def validate_history_limit!: (untyped limit) -> void
-    def resolve_fork_point: (initial_state: untyped, thread_id: String, checkpoint_id: String) -> [ untyped, (Symbol | String), String?, bool ]
-    def resolve_thread_point: (initial_state: untyped, thread_id: String) -> [ untyped, (Symbol | String), String?, bool ]
-    def validate_resume_node!: (Symbol | String node_name, thread_id: String, checkpoint_id: String, state: untyped) -> void
+    def start_point: (untyped state, resolved_target target, String? parent_checkpoint_id, bool enforce_head_cas) -> StartPoint
+    def resolve_fork_point: (initial_state: untyped, thread_id: String, checkpoint_id: String) -> StartPoint
+    def resolve_thread_point: (initial_state: untyped, thread_id: String) -> StartPoint
+    def persisted_next_node: (Array[target] frontier) -> (Symbol | String)
+    def pending_targets_for: (Array[target] frontier) -> Array[target]?
+    def start_target_for: (Checkpoint checkpoint) -> resolved_target
+    def validate_resume_node!: (untyped target, thread_id: String, checkpoint_id: String, state: untyped) -> void
     def fetch_checkpoint: (String thread_id, String checkpoint_id) -> Checkpoint?
     def fetch_latest_checkpoint: (String thread_id) -> Checkpoint?
     def persist_checkpoint: (Checkpoint checkpoint, parent_id: String?, enforce_head_cas: bool, state: untyped, trace: Array[TraceStep]) -> Checkpoint
@@ -376,7 +428,8 @@ module StateGraph
       ?observers: untyped,
       ?on_observer_error: untyped,
       ?around_step: untyped,
-      ?checkpointer: Checkpointers::_Checkpointer?
+      ?checkpointer: Checkpointers::_Checkpointer?,
+      ?max_concurrency: Integer
     ) -> void
     def history: (thread_id: String, ?limit: Integer?) -> Array[Checkpoint]
     def call: (
@@ -386,6 +439,20 @@ module StateGraph
       ?thread_id: String?,
       ?checkpoint_id: String?
     ) -> RunResult
+    def stream: (
+      ?untyped initial_state,
+      ?metadata: Hash[Symbol | String, untyped],
+      ?raise_on_error: bool,
+      ?thread_id: String?,
+      ?checkpoint_id: String?
+    ) { (StreamEvent) -> void } -> RunResult
+              | (
+      ?untyped initial_state,
+      ?metadata: Hash[Symbol | String, untyped],
+      ?raise_on_error: bool,
+      ?thread_id: String?,
+      ?checkpoint_id: String?
+    ) -> Enumerator[StreamEvent, RunResult]
     def resume: (
       thread_id: String,
       ?input: untyped,
@@ -393,22 +460,52 @@ module StateGraph
       ?metadata: Hash[Symbol | String, untyped],
       ?raise_on_error: bool
     ) -> RunResult
+    def stream_resume: (
+      thread_id: String,
+      ?input: untyped,
+      ?checkpoint_id: String?,
+      ?metadata: Hash[Symbol | String, untyped],
+      ?raise_on_error: bool
+    ) { (StreamEvent) -> void } -> RunResult
+                     | (
+      thread_id: String,
+      ?input: untyped,
+      ?checkpoint_id: String?,
+      ?metadata: Hash[Symbol | String, untyped],
+      ?raise_on_error: bool
+    ) -> Enumerator[StreamEvent, RunResult]
 
     private
 
     attr_reader graph: Graph
     attr_reader observer_dispatcher: ObserverDispatcher
     attr_reader step_executor: StepExecutor
+    attr_reader fan_out_step: FanOutStep
     attr_reader checkpoint_session: CheckpointSession
 
-    def execute: (
+    def run_call: (
+      untyped initial_state,
+      metadata: Hash[Symbol | String, untyped],
+      raise_on_error: bool,
+      thread_id: String?,
+      checkpoint_id: String?,
+      event_sink: untyped
+    ) -> RunResult
+
+    def run_resume: (
+      thread_id: String,
+      input: untyped,
+      checkpoint_id: String?,
+      metadata: Hash[Symbol | String, untyped],
+      raise_on_error: bool,
+      event_sink: untyped
+    ) -> RunResult
+
+    def build_execution: (
       thread_id: String?,
       metadata: Hash[Symbol | String, untyped],
       raise_on_error: bool,
-      fallback_state: untyped
-    ) { () -> [ untyped, (Symbol | String), String?, bool, bool, untyped, untyped, untyped ] } -> RunResult
-
-    def ensure_within_step_budget!: (Integer step_number, Array[TraceStep] trace) -> void
-    def extract_failed_state: (Error error, untyped current_state) -> untyped
+      event_sink: untyped
+    ) -> Execution
   end
 end
