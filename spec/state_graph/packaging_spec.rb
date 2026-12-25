@@ -44,7 +44,7 @@ RSpec.describe "state_graph OSS packaging" do # rubocop:disable RSpec/DescribeCl
     expect(gemspec.required_ruby_version).to be_satisfied_by(Gem::Version.new("3.3.0"))
   end
 
-  it "declares complete v0.1.0 OSS metadata including MFA requirement" do
+  it "declares complete OSS metadata including MFA requirement" do
     expect(gemspec.name).to eq("state_graph")
     expect(gemspec.version).to eq(Gem::Version.new(StateGraph::VERSION))
     expect(gemspec.license).to eq("MIT")
@@ -69,5 +69,19 @@ RSpec.describe "state_graph OSS packaging" do # rubocop:disable RSpec/DescribeCl
     output = run_isolated_example(code, "readme_react_agent.rb")
 
     expect(output).to include("22°C", "[REDACTED]", "167")
+  end
+
+  it "executes the README checkpointing and time-travel history example" do
+    code = extract_readme_ruby_example("## Checkpointing & Time-Travel History")
+    output = run_isolated_example(code, "readme_checkpointing.rb")
+
+    expect(output).to include("20", "false", "50")
+  end
+
+  it "executes the README human-in-the-loop interrupt and resume example" do
+    code = extract_readme_ruby_example("## Human-in-the-Loop Interrupts & Resume")
+    output = run_isolated_example(code, "readme_hitl.rb")
+
+    expect(output).to include("true", "Revised launch update for v0.2.0")
   end
 end
