@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Added
 - **Streaming `Enumerator` & Token Events:** Added `Runner#stream` and `Runner#stream_resume` (returning a lazy `Enumerator` without a block or executing inline and returning `RunResult` with a block), immutable `StateGraph::StreamEvent` (`:token`, `:step_update`, `:fan_in`, `:interrupt`, `:error`, `:run_complete`), and `Context#emit_token` / `#streaming?`. Threaded parallel fan-out drains tokens on the caller thread/Fiber so `enum_for` never hits `FiberError`.
 - **Parallel Fan-Out (`Send`) & Bounded Pool:** Added immutable JSON-serializable `StateGraph::Send(node_name:, state:)`, static `Array` fan-out edges with Mermaid export, conditional routers returning `Send` or `Array[Send | Symbol | String]`, and `Runner.new(..., max_concurrency: 4)` backed by a zero-dependency bounded thread pool (`max_concurrency: 1` runs inline sequentially).
@@ -43,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **RBS Type Signatures:** Complete `sig/` signatures verified by Steep and packaged inside the gem.
 - **OSS Release & Compatibility:** MIT-licensed zero-dependency RubyGems package tested across Ruby 3.3, 3.4, and 4.0, with runnable offline Draft/Critic and ReAct examples in README.md.
 
-[Unreleased]: https://github.com/JakeKaad/state_graph/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/JakeKaad/state_graph/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/JakeKaad/state_graph/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/JakeKaad/state_graph/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/JakeKaad/state_graph/releases/tag/v0.1.0
